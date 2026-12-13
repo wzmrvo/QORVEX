@@ -9,6 +9,7 @@ class Message(TypedDict):
 
 class ProviderOptions(TypedDict):
     session_id: NotRequired[str]
+    model: NotRequired[str]
     max_tokens: NotRequired[int]
     temperature: NotRequired[float]
     stream: NotRequired[bool]

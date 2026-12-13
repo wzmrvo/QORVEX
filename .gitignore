@@ -11,4 +11,9 @@ studio-ui/dist/
 *.log
 .DS_Store
 Thumbs.db
+data/
+uploads/
+generated/
+*.db
+*.sqlite3
 

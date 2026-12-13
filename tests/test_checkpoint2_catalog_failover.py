@@ -1,9 +1,13 @@
+from pathlib import Path
+import shutil
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 import backend.main as backend_main
+from qorvex_core.app.auth import AuthenticatedUser
+from qorvex_core.app.storage import StateStore
 from qorvex_core.app.catalog.models import (
     SUPPORTED_PROVIDERS,
     AccessDimensions,
@@ -569,37 +573,47 @@ class FailoverOrchestrationTests(unittest.TestCase):
 
 class CatalogAndFailoverEndpointsTests(unittest.TestCase):
     def setUp(self):
+        self.tmp_dir = Path(__file__).resolve().parent / "_tmp_cp2_endpoints"
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        self.store = StateStore(self.tmp_dir / "state.db")
+
         self.catalog = ModelCatalog(env={"GEMINI_API_KEY": "AIzaDummy"})
-        self.settings = FailoverSettings()
-        self.events = [
-            FailoverEvent(
-                event_id="fo-1",
-                conversation_id="conv-a",
-                original_provider="anthropic",
-                original_model="claude-sonnet-5-5",
-                replacement_provider="gemini",
-                replacement_model="gemini-3.8-flash",
-                failure_class="quota_requests_exhausted",
-                failed_at="2026-12-13T00:00:00Z",
-                retry_attempts=0,
-                fallback_decision="switched",
-                cost_classification="FREE",
-                execution_result="completed",
-                user_notice="Switched to Gemini 3.8 Flash",
-            )
-        ]
+        event = FailoverEvent(
+            event_id="fo-1",
+            conversation_id="conv-a",
+            original_provider="anthropic",
+            original_model="claude-sonnet-5-5",
+            replacement_provider="gemini",
+            replacement_model="gemini-3.8-flash",
+            failure_class="quota_requests_exhausted",
+            failed_at="2026-12-13T00:00:00Z",
+            retry_attempts=0,
+            fallback_decision="switched",
+            cost_classification="FREE",
+            execution_result="completed",
+            user_notice="Switched to Gemini 3.8 Flash",
+        )
+        self.store.record_failover_event("user-1", event.to_dict())
+
+        self.auth_mock = MagicMock()
+        self.auth_mock.verify_token.return_value = AuthenticatedUser(user_id="user-1", email="u1@example.com")
+
         self.patches = [
             patch.object(backend_main, "model_catalog", self.catalog),
-            patch.object(backend_main, "failover_settings", self.settings),
-            patch.object(backend_main, "failover_events", self.events),
+            patch.object(backend_main, "state_store", self.store),
+            patch.object(backend_main, "auth_service", self.auth_mock),
         ]
         for p in self.patches:
             p.start()
         self.client = TestClient(backend_main.app)
+        self.headers = {"Authorization": "Bearer valid-token"}
 
     def tearDown(self):
         for p in self.patches:
             p.stop()
+        self.store.close()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_catalog_and_failover_routes(self):
         cat = self.client.get("/api/catalog")
@@ -618,7 +632,7 @@ class CatalogAndFailoverEndpointsTests(unittest.TestCase):
         bad_provider = self.client.get("/api/catalog/deepseek")
         self.assertEqual(bad_provider.status_code, 404)
 
-        get_settings = self.client.get("/api/settings/failover")
+        get_settings = self.client.get("/api/settings/failover", headers=self.headers)
         self.assertEqual(get_settings.status_code, 200)
         self.assertFalse(get_settings.json()["allow_paid_fallback"])
 
@@ -628,6 +642,7 @@ class CatalogAndFailoverEndpointsTests(unittest.TestCase):
                 "preferred_providers": ["gemini", "anthropic", "openai"],
                 "min_capabilities": ["tools", "coding"],
             },
+            headers=self.headers,
         )
         self.assertEqual(patch_settings.status_code, 200)
         self.assertEqual(
@@ -638,14 +653,15 @@ class CatalogAndFailoverEndpointsTests(unittest.TestCase):
         reject_fourth = self.client.patch(
             "/api/settings/failover",
             json={"preferred_providers": ["deepseek"]},
+            headers=self.headers,
         )
         self.assertEqual(reject_fourth.status_code, 422)
 
-        ev_all = self.client.get("/api/failover/events")
+        ev_all = self.client.get("/api/failover/events", headers=self.headers)
         self.assertEqual(ev_all.status_code, 200)
         self.assertEqual(len(ev_all.json()["events"]), 1)
 
-        ev_none = self.client.get("/api/failover/events?conversation_id=other")
+        ev_none = self.client.get("/api/failover/events?conversation_id=other", headers=self.headers)
         self.assertEqual(ev_none.status_code, 200)
         self.assertEqual(ev_none.json()["events"], [])
 

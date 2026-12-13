@@ -1,15 +1,21 @@
+from .anthropic_adapter import AnthropicProvider
+from .base import AIProvider
+from .gemini_adapter import GeminiProvider
+from .openai_adapter import OpenAIProvider
 from .registry import ProviderRegistry
 from .types import Message, ProviderResponse
-from .base import AIProvider
 
 SUPPORTED_PROVIDERS: tuple[str, ...] = ("openai", "anthropic", "gemini")
 
 
 class ProviderManager:
-    """Central manager for QORVEX AI providers."""
+    """Central manager for QORVEX AI providers (OpenAI, Anthropic, Gemini)."""
 
     def __init__(self):
         self.registry = ProviderRegistry()
+        self.registry.register("openai", OpenAIProvider)
+        self.registry.register("anthropic", AnthropicProvider)
+        self.registry.register("gemini", GeminiProvider)
 
     def get_provider(self, name: str):
         return self.registry.get(name)
@@ -23,22 +29,24 @@ class ProviderManager:
         prompt: str,
         messages: list[Message] | None = None,
         session_id: str | None = None,
+        model_id: str | None = None,
     ) -> ProviderResponse:
         provider = self.get_provider(provider_name)
+        options: dict[str, object] = {}
+        if session_id is not None:
+            options["session_id"] = session_id
+        if model_id is not None:
+            options["model"] = model_id
 
         return provider.generate(
             messages or [{"role": "user", "content": prompt}],
-            options={
-                "session_id": session_id,
-            } if session_id is not None else None,
+            options=options or None,
         )
 
     def close(self):
         """Close all initialized provider instances."""
-
         for provider_name in self.list_providers():
             instance = self._get_instance(provider_name)
-
             if instance is not None:
                 instance.close()
 
