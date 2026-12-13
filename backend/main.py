@@ -1,14 +1,18 @@
 
 from contextlib import asynccontextmanager
 import logging
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from qorvex_core.app.providers.manager import ProviderManager
+from qorvex_core.app.catalog.models import ProviderId
+from qorvex_core.app.catalog.registry import ModelCatalog
 from qorvex_core.app.database.repository import ConversationRepository
+from qorvex_core.app.orchestration.failover import FailoverEvent, FailoverSettings
+from qorvex_core.app.providers.manager import ProviderManager
 from qorvex_core.app.providers.types import Message
 
 logger = logging.getLogger("qorvex.api")
@@ -20,6 +24,9 @@ logger = logging.getLogger("qorvex.api")
 
 provider_manager = ProviderManager()
 conversation_repository = ConversationRepository()
+model_catalog = ModelCatalog()
+failover_settings = FailoverSettings()
+failover_events: list[FailoverEvent] = []
 
 
 # ==========================================
@@ -89,6 +96,26 @@ class ConversationRenameRequest(BaseModel):
     )
 
 
+CapabilityName = Literal[
+    "streaming",
+    "tools",
+    "structured_output",
+    "vision",
+    "reasoning",
+    "coding",
+]
+
+
+class FailoverSettingsUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    allow_cross_provider: bool | None = None
+    allow_paid_fallback: bool | None = None
+    preferred_providers: list[ProviderId] | None = None
+    preferred_models: list[str] | None = None
+    min_capabilities: list[CapabilityName] | None = None
+    max_transient_retries: int | None = Field(default=None, ge=0, le=5)
+
+
 # ==========================================
 # HEALTH AND PROVIDERS
 # ==========================================
@@ -107,6 +134,69 @@ def list_providers():
     return {
         "providers": provider_manager.list_providers()
     }
+
+
+@app.get("/api/catalog")
+def get_model_catalog(provider: str | None = None, family: str | None = None):
+    try:
+        providers = [p.to_dict() for p in model_catalog.list_providers()]
+        models = [
+            m.to_dict()
+            for m in model_catalog.list_models(provider=provider, family=family)
+        ]
+        return {
+            "providers": providers,
+            "models": models,
+        }
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+
+@app.get("/api/catalog/{provider}")
+def get_provider_catalog(provider: str):
+    try:
+        definition = model_catalog.get_provider_definition(provider)
+        models = [m.to_dict() for m in model_catalog.list_models(provider=provider)]
+        return {
+            "provider": definition.to_dict(),
+            "models": models,
+        }
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+
+@app.get("/api/settings/failover")
+def get_failover_settings():
+    return failover_settings.to_dict()
+
+
+@app.patch("/api/settings/failover")
+def update_failover_settings(request: FailoverSettingsUpdateRequest):
+    if request.enabled is not None:
+        failover_settings.enabled = request.enabled
+    if request.allow_cross_provider is not None:
+        failover_settings.allow_cross_provider = request.allow_cross_provider
+    if request.allow_paid_fallback is not None:
+        failover_settings.allow_paid_fallback = request.allow_paid_fallback
+    if request.preferred_providers is not None:
+        failover_settings.preferred_providers = list(request.preferred_providers)
+    if request.preferred_models is not None:
+        failover_settings.preferred_models = [
+            m.strip() for m in request.preferred_models if m.strip()
+        ]
+    if request.min_capabilities is not None:
+        failover_settings.min_capabilities = list(request.min_capabilities)
+    if request.max_transient_retries is not None:
+        failover_settings.max_transient_retries = request.max_transient_retries
+    return failover_settings.to_dict()
+
+
+@app.get("/api/failover/events")
+def list_failover_events(conversation_id: str | None = None):
+    items = failover_events
+    if conversation_id is not None:
+        items = [e for e in items if e.conversation_id == conversation_id]
+    return {"events": [e.to_dict() for e in items]}
 
 
 # ==========================================
