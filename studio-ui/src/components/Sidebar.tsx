@@ -3,17 +3,22 @@ import {
   Archive,
   ArchiveRestore,
   BookOpen,
+  Boxes,
   Check,
   Command,
   Cpu,
-  FileText,
+  FolderCog,
+  FolderKanban,
+  FolderPlus,
   LogOut,
   MessageSquare,
   Pencil,
+  Plug,
   Plus,
   Search,
   Settings,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import type { ApiStatus, AuthUser, Conversation, NavSection, ProjectItem } from "../types";
@@ -33,6 +38,8 @@ type SidebarProps = {
   projects: ProjectItem[];
   activeProjectId: string | null;
   onChangeProject: (projectId: string | null) => void;
+  onNewProject: () => void;
+  onEditProject: (project: ProjectItem) => void;
   busy: boolean;
   apiStatus: ApiStatus;
   mobileOpen: boolean;
@@ -47,9 +54,12 @@ type SidebarProps = {
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof MessageSquare }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
-  { id: "documents", label: "Documents", icon: FileText },
-  { id: "knowledge", label: "Knowledge", icon: BookOpen },
-  { id: "models", label: "Models", icon: Cpu },
+  { id: "projects", label: "Projects", icon: FolderKanban },
+  { id: "knowledge", label: "Memory", icon: BookOpen },
+  { id: "skills", label: "Skills", icon: Wand2 },
+  { id: "plugins", label: "Plugins", icon: Boxes },
+  { id: "connectors", label: "Connectors", icon: Plug },
+  { id: "models", label: "Models & Providers", icon: Cpu },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -68,6 +78,8 @@ export function Sidebar({
   projects,
   activeProjectId,
   onChangeProject,
+  onNewProject,
+  onEditProject,
   busy,
   apiStatus,
   mobileOpen,
@@ -127,6 +139,7 @@ export function Sidebar({
     setConfirmDeleteId(null);
   }
 
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null;
   const statusTone =
     apiStatus === "Online" ? "online" : apiStatus === "Offline" ? "offline" : "checking";
 
@@ -141,7 +154,7 @@ export function Sidebar({
             <span className="brand-name" translate="no">
               QORVEX
             </span>
-            <span className="brand-sub">Beta Workspace</span>
+            <span className="brand-sub">AI Dev Workspace</span>
           </div>
         </div>
 
@@ -153,6 +166,56 @@ export function Sidebar({
         >
           <X size={16} aria-hidden="true" />
         </button>
+      </div>
+
+      <div className="sidebar-project">
+        <div className="project-header-row">
+          <label htmlFor="sidebar-project-select" className="section-heading">
+            Project
+          </label>
+          <div className="project-header-actions">
+            {activeProject && (
+              <button
+                type="button"
+                className="row-action-btn"
+                aria-label={`Configure ${activeProject.name}`}
+                title="Edit project & folder"
+                onClick={() => onEditProject(activeProject)}
+              >
+                <FolderCog size={13} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="row-action-btn"
+              aria-label="Create new project"
+              title="Create new project"
+              onClick={onNewProject}
+            >
+              <FolderPlus size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <select
+          id="sidebar-project-select"
+          className="sidebar-select"
+          value={activeProjectId || ""}
+          onChange={(e) => onChangeProject(e.target.value || null)}
+        >
+          <option value="">Personal Workspace</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+
+        {activeProject?.workspace_path && (
+          <div className="project-path-caption mono truncate-text" title={activeProject.workspace_path}>
+            {activeProject.workspace_path}
+          </div>
+        )}
       </div>
 
       <button
@@ -190,29 +253,14 @@ export function Sidebar({
         })}
       </nav>
 
-      <div className="sidebar-project">
-        <label htmlFor="sidebar-project-select" className="section-heading">
-          Project Scope
-        </label>
-        <select
-          id="sidebar-project-select"
-          className="sidebar-select"
-          value={activeProjectId || ""}
-          onChange={(e) => onChangeProject(e.target.value || null)}
-        >
-          <option value="">All / Personal Scope</option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </div>
-
       <div className="history-section">
         <div className="history-header">
           <span className="section-heading">
-            {showArchived ? "Archived" : "Conversations"}
+            {showArchived
+              ? "Archived"
+              : activeProject
+                ? "Project Chats"
+                : "Personal Chats"}
           </span>
           <div className="history-header-actions">
             <button
@@ -245,10 +293,14 @@ export function Sidebar({
 
         <div className="history-list">
           {conversationsLoading ? (
-            <div className="history-empty">Loading conversations…</div>
+            <div className="history-empty">Loading chats…</div>
           ) : conversations.length === 0 ? (
             <div className="history-empty">
-              {showArchived ? "No archived conversations." : "No saved conversations yet."}
+              {showArchived
+                ? "No archived chats."
+                : activeProject
+                  ? `No chats in ${activeProject.name} yet.`
+                  : "No personal chats yet."}
             </div>
           ) : (
             conversations.map((item) => {

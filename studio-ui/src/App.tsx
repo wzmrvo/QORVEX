@@ -1,54 +1,67 @@
-import { useCallback, useEffect, useState } from "react";
-import { Menu, PanelRightClose, PanelRightOpen, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FolderCode, Menu, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import {
   API_URL,
+  cancelChatStreamApi,
+  createMemoryApi,
   deleteConversationApi,
   fetchCatalog,
+  fetchConnectorsApi,
   fetchConversationDetail,
   fetchConversations,
   fetchDocuments,
   fetchFailoverEvents,
   fetchFailoverSettings,
-  fetchGeneratedFiles,
   fetchMe,
   fetchMemories,
+  fetchPluginsApi,
   fetchPrivacySettings,
   fetchProjects,
   fetchProviders,
   fetchReadiness,
+  fetchSkillsApi,
   fetchUsage,
   fetchVaultNotes,
   getStoredToken,
   logoutAccount,
+  openProjectApi,
   setStoredToken,
   streamChatMessage,
+  truncateConversationApi,
   updateConversationApi,
 } from "./api";
 import { AuthView } from "./components/AuthView";
 import { ChatWorkspace } from "./components/ChatWorkspace";
-import { DocumentsView } from "./components/DocumentsView";
+import { ConnectorsView } from "./components/ConnectorsView";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { KnowledgeView } from "./components/KnowledgeView";
-import { ModelsView } from "./components/ModelsView";
+import { PluginsView } from "./components/PluginsView";
+import { ProjectModal } from "./components/ProjectModal";
+import { ProjectsView } from "./components/ProjectsView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
+import { SkillsView } from "./components/SkillsView";
+import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
 import type {
   ApiStatus,
   AuthUser,
   ChatMessage,
+  ConnectorItem,
   Conversation,
   DocumentRecord,
   FailoverEvent,
   FailoverSettings,
-  GeneratedFileRecord,
   MemoryItem,
   ModelEntry,
   NavSection,
   NoticeState,
+  PluginItem,
   PrivacySettings,
   ProjectItem,
   ProviderDef,
   ReadinessInfo,
+  SettingsTab,
+  SkillItem,
   UsageSummary,
   VaultNoteSummary,
 } from "./types";
@@ -56,9 +69,12 @@ import "./App.css";
 
 const SECTION_LABELS: Record<NavSection, string> = {
   chat: "Chat",
-  documents: "Documents",
-  knowledge: "Knowledge",
-  models: "Models",
+  projects: "Projects",
+  knowledge: "Memory",
+  skills: "Skills",
+  plugins: "Plugins",
+  connectors: "Connectors",
+  models: "Models & Providers",
   settings: "Settings",
 };
 
@@ -99,7 +115,11 @@ function App() {
   const [readiness, setReadiness] = useState<ReadinessInfo | null>(null);
 
   const [activeNav, setActiveNav] = useState<NavSection>("chat");
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("keys");
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [filesPanelOpen, setFilesPanelOpen] = useState(
+    () => (typeof window !== "undefined" ? window.innerWidth > 1040 : true)
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [message, setMessage] = useState("");
@@ -107,6 +127,10 @@ function App() {
   const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
+
+  const activeStreamIdRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const userStoppedRef = useRef(false);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -117,20 +141,38 @@ function App() {
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<ProjectItem | null>(null);
+
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [vaultNotes, setVaultNotes] = useState<VaultNoteSummary[]>([]);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
-  const [generatedFiles, setGeneratedFiles] = useState<GeneratedFileRecord[]>([]);
+  const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [plugins, setPlugins] = useState<PluginItem[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorItem[]>([]);
+  const [activeSkillIds, setActiveSkillIds] = useState<string[]>([]);
+  const [attachedDocIds, setAttachedDocIds] = useState<string[]>([]);
+  const [attachedWorkspaceFiles, setAttachedWorkspaceFiles] = useState<string[]>([]);
+
   const [failover, setFailover] = useState<FailoverSettings>(DEFAULT_FAILOVER);
   const [privacy, setPrivacy] = useState<PrivacySettings>(DEFAULT_PRIVACY);
   const [failoverEvents, setFailoverEvents] = useState<FailoverEvent[]>([]);
   const [usage, setUsage] = useState<UsageSummary>(EMPTY_USAGE);
 
   const refreshConversations = useCallback(
-    async (queryText = searchQuery, archived = showArchived): Promise<Conversation[]> => {
+    async (
+      queryText = searchQuery,
+      archived = showArchived,
+      projectScope: string | null = activeProjectId
+    ): Promise<Conversation[]> => {
       setConversationsLoading(true);
       try {
-        const saved = await fetchConversations(queryText, archived);
+        const saved = await fetchConversations(
+          queryText,
+          archived,
+          projectScope,
+          projectScope === null
+        );
         setConversations(saved);
         return saved;
       } catch (error) {
@@ -143,7 +185,7 @@ function App() {
         setConversationsLoading(false);
       }
     },
-    [searchQuery, showArchived]
+    [searchQuery, showArchived, activeProjectId]
   );
 
   const loadWorkspaceData = useCallback(async () => {
@@ -156,11 +198,13 @@ function App() {
         memList,
         notesList,
         docList,
-        genList,
         foSettings,
         privSettings,
         foEvents,
         usageInfo,
+        skillList,
+        pluginList,
+        connList,
       ] = await Promise.all([
         fetchProviders(),
         fetchCatalog(),
@@ -169,11 +213,13 @@ function App() {
         fetchMemories(),
         fetchVaultNotes(),
         fetchDocuments(),
-        fetchGeneratedFiles(),
         fetchFailoverSettings(),
         fetchPrivacySettings(),
         fetchFailoverEvents(),
         fetchUsage(),
+        fetchSkillsApi(),
+        fetchPluginsApi(),
+        fetchConnectorsApi(),
       ]);
 
       setProviders(regProviders);
@@ -184,22 +230,38 @@ function App() {
       setMemories(memList);
       setVaultNotes(notesList);
       setDocuments(docList);
-      setGeneratedFiles(genList);
       setFailover(foSettings);
       setPrivacy(privSettings);
       setFailoverEvents(foEvents);
       setUsage(usageInfo);
+      setSkills(skillList);
+      setPlugins(pluginList);
+      setConnectors(connList);
       setApiStatus("Online");
 
       if (regProviders.length > 0) {
         const defaultProv = regProviders.includes("gemini") ? "gemini" : regProviders[0];
-        setProvider((curr) => (regProviders.includes(curr) ? curr : defaultProv));
-        const matchingModel = catalogData.models.find((m) => m.provider === defaultProv);
-        if (matchingModel) {
-          setModelId((curr) =>
-            catalogData.models.some((m) => m.model_id === curr) ? curr : matchingModel.model_id
+        setProvider((curr) =>
+          curr === "auto" || regProviders.includes(curr) ? curr : defaultProv
+        );
+        setModelId((curr) => {
+          if (curr === "auto") return "auto";
+          const currEntry = catalogData.models.find((m) => m.model_id === curr);
+          if (currEntry && currEntry.dimensions?.model_exists !== false) {
+            return curr;
+          }
+          const targetProv = currEntry?.provider || defaultProv;
+          const provModels = catalogData.models.filter(
+            (m) => m.provider === targetProv && m.dimensions?.model_exists !== false
           );
-        }
+          const preferred =
+            provModels.find((m) => m.model_id === "gemini-2.5-flash") ||
+            provModels.find((m) => m.model_id === "gpt-5-mini") ||
+            provModels.find((m) => m.model_id.includes("flash") && !m.model_id.includes("tts")) ||
+            provModels[0] ||
+            catalogData.models.find((m) => m.provider === targetProv);
+          return preferred ? preferred.model_id : curr;
+        });
       }
     } catch {
       setApiStatus("Offline");
@@ -237,7 +299,7 @@ function App() {
     if (!user) return;
     async function hydrateAuthenticatedWorkspace() {
       await loadWorkspaceData();
-      const saved = await refreshConversations("", false);
+      const saved = await refreshConversations("", false, null);
       if (saved.length > 0) {
         setOpeningConversationId(saved[0].id);
         try {
@@ -252,15 +314,16 @@ function App() {
       }
     }
     void hydrateAuthenticatedWorkspace();
-  }, [user, loadWorkspaceData, refreshConversations]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
     const handle = window.setTimeout(() => {
-      void refreshConversations(searchQuery, showArchived);
+      void refreshConversations(searchQuery, showArchived, activeProjectId);
     }, 150);
     return () => window.clearTimeout(handle);
-  }, [user, searchQuery, showArchived, refreshConversations]);
+  }, [user, searchQuery, showArchived, activeProjectId, refreshConversations]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -273,12 +336,66 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [mobileMenuOpen]);
 
-  function handleProviderChange(nextProvider: string) {
+  function handleSelectModel(nextProvider: string, nextModelId: string) {
     setProvider(nextProvider);
-    const firstModel = models.find((m) => m.provider === nextProvider);
-    if (firstModel) {
-      setModelId(firstModel.model_id);
+    setModelId(nextModelId);
+  }
+
+  function handleOpenSettings(tab: SettingsTab) {
+    setSettingsTab(tab);
+    setActiveNav(tab === "models" ? "models" : "settings");
+  }
+
+  function handleToggleSkillId(skillId: string) {
+    setActiveSkillIds((prev) =>
+      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId]
+    );
+  }
+
+  async function handleOpenProjectWorkspace(project: ProjectItem) {
+    if (loading) return;
+    await openProjectApi(project.id).catch(() => null);
+    await handleSelectProject(project.id);
+    if (project.workspace_path) {
+      setFilesPanelOpen(true);
     }
+    setActiveNav("chat");
+  }
+
+  async function handleSelectProject(nextProjectId: string | null) {
+    if (loading) return;
+    setActiveProjectId(nextProjectId);
+    setActiveConversationId(null);
+    setMessages([]);
+    setAttachedWorkspaceFiles([]);
+    setNotice(null);
+    setFailoverBanner(null);
+
+    const saved = await refreshConversations(searchQuery, showArchived, nextProjectId);
+    if (saved.length > 0) {
+      setOpeningConversationId(saved[0].id);
+      try {
+        const detail = await fetchConversationDetail(saved[0].id);
+        setActiveConversationId(detail.conversation.id);
+        setMessages(detail.messages);
+      } catch {
+        // Ignore detail fetch failure.
+      } finally {
+        setOpeningConversationId(null);
+      }
+    }
+  }
+
+  function handleToggleAttachDoc(docId: string) {
+    setAttachedDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+    );
+  }
+
+  function handleToggleAttachWorkspaceFile(relPath: string) {
+    setAttachedWorkspaceFiles((prev) =>
+      prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath]
+    );
   }
 
   async function openConversation(conversationId: string) {
@@ -373,6 +490,87 @@ function App() {
     }
   }
 
+  async function handleStopGeneration() {
+    userStoppedRef.current = true;
+    const streamId = activeStreamIdRef.current;
+    if (streamId) {
+      void cancelChatStreamApi(streamId).catch(() => {
+        // Ignore error if stream already terminated.
+      });
+    }
+    abortControllerRef.current?.abort();
+  }
+
+  async function handleEditAndResend(messageId: string, newContent: string) {
+    if (loading || !newContent.trim()) return;
+    const idx = messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+
+    try {
+      if (activeConversationId && !messageId.startsWith("temp-")) {
+        await truncateConversationApi(activeConversationId, messageId);
+      }
+      setMessages(messages.slice(0, idx));
+      await handleSend(newContent);
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Could not edit and resend message.",
+      });
+    }
+  }
+
+  async function handleRegenerate(assistantMessageId: string) {
+    if (loading) return;
+    const idx = messages.findIndex((m) => m.id === assistantMessageId);
+    if (idx < 0) return;
+
+    let userIdx = idx - 1;
+    while (userIdx >= 0 && messages[userIdx].role !== "user") {
+      userIdx -= 1;
+    }
+    if (userIdx < 0) return;
+    const promptMsg = messages[userIdx];
+
+    try {
+      if (activeConversationId && !promptMsg.id.startsWith("temp-")) {
+        await truncateConversationApi(activeConversationId, promptMsg.id);
+      }
+      setMessages(messages.slice(0, userIdx));
+      await handleSend(promptMsg.content);
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Could not regenerate response.",
+      });
+    }
+  }
+
+  async function handleSaveToMemory(content: string) {
+    const clean = content.trim();
+    if (!clean) return;
+    const firstLine = clean.split("\n")[0].replace(/^#+\s*/, "").slice(0, 72) || "Saved insight";
+    try {
+      await createMemoryApi({
+        scope: activeProjectId ? "project" : "global",
+        project_id: activeProjectId,
+        title: firstLine,
+        content: clean.slice(0, 4000),
+        status: "candidate",
+      });
+      await loadWorkspaceData();
+      setNotice({
+        tone: "info",
+        text: "Saved as candidate memory. Review & approve it under Memory to sync across AI providers.",
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Could not save memory candidate.",
+      });
+    }
+  }
+
   async function handleSend(overrideText?: string) {
     const trimmed = (overrideText !== undefined ? overrideText : message).trim();
     if (!trimmed || loading) return;
@@ -381,10 +579,12 @@ function App() {
       return;
     }
 
+    const tempUserId = `temp-user-${Date.now()}`;
     const tempUserMsg: ChatMessage = {
-      id: `temp-user-${Date.now()}`,
+      id: tempUserId,
       role: "user",
       content: trimmed,
+      created_at: new Date().toISOString(),
     };
     const tempAssistantId = `temp-assistant-${Date.now()}`;
     const tempAssistantMsg: ChatMessage = {
@@ -393,6 +593,7 @@ function App() {
       content: "",
       provider,
       model_id: modelId,
+      created_at: new Date().toISOString(),
     };
 
     setMessages((prev) => [...prev, tempUserMsg, tempAssistantMsg]);
@@ -401,22 +602,36 @@ function App() {
     setFailoverBanner(null);
     setLoading(true);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    activeStreamIdRef.current = null;
+    userStoppedRef.current = false;
+
     let streamedConvId = activeConversationId;
+    let receivedStreamContent = false;
+    let cancelledOnServer = false;
 
     try {
       await streamChatMessage(
         {
           message: trimmed,
           provider,
-          model_id: modelId || undefined,
+          model_id: provider === "auto" ? undefined : modelId || undefined,
           conversation_id: activeConversationId,
           project_id: activeProjectId,
+          document_ids: attachedDocIds,
+          workspace_files: attachedWorkspaceFiles,
+          active_skill_ids: activeSkillIds,
         },
         (frame) => {
+          if (frame.stream_id) {
+            activeStreamIdRef.current = frame.stream_id;
+          }
           if (frame.conversation_id) {
             streamedConvId = frame.conversation_id;
           }
           if (frame.kind === "delta" && frame.text) {
+            receivedStreamContent = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === tempAssistantId
@@ -425,10 +640,29 @@ function App() {
                       content: m.content + frame.text,
                       provider: frame.provider || m.provider,
                       model_id: frame.model_id || m.model_id,
+                      routed_via: frame.routed_via ?? m.routed_via,
                     }
                   : m
               )
             );
+          } else if (frame.kind === "done") {
+            if (frame.routed_via) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === tempAssistantId
+                    ? { ...m, routed_via: frame.routed_via, model_id: frame.model_id || m.model_id }
+                    : m
+                )
+              );
+            }
+          } else if (frame.kind === "cancelled") {
+            cancelledOnServer = true;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId ? { ...m, stopped: true } : m
+              )
+            );
+            setNotice({ tone: "info", text: frame.notice || "Generation stopped." });
           } else if (frame.kind === "switch" && frame.notice) {
             setFailoverBanner(frame.notice);
             if (frame.provider) setProvider(frame.provider);
@@ -438,23 +672,51 @@ function App() {
           } else if (frame.kind === "error") {
             setNotice({ tone: "error", text: frame.detail || "Streaming error." });
           }
-        }
+        },
+        controller.signal
       );
 
       if (streamedConvId) {
         setActiveConversationId(streamedConvId);
-        const detail = await fetchConversationDetail(streamedConvId);
-        setMessages(detail.messages);
+        if (!cancelledOnServer && !userStoppedRef.current) {
+          const detail = await fetchConversationDetail(streamedConvId);
+          setMessages(detail.messages);
+        }
       }
       await refreshConversations();
       await loadWorkspaceData();
     } catch (error) {
-      setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId || m.content.length > 0));
-      setNotice({
-        tone: "error",
-        text: error instanceof Error ? error.message : "An unexpected error occurred.",
-      });
+      const wasAborted =
+        userStoppedRef.current ||
+        (error instanceof DOMException && error.name === "AbortError");
+      if (wasAborted) {
+        if (streamedConvId) {
+          setActiveConversationId(streamedConvId);
+        }
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempAssistantId ? { ...m, stopped: true } : m))
+        );
+        setNotice({ tone: "info", text: "Generation stopped." });
+        await refreshConversations();
+      } else {
+        setMessages((prev) =>
+          prev.filter((m) => {
+            if (m.id === tempAssistantId && !receivedStreamContent) return false;
+            if (m.id === tempUserId && !receivedStreamContent) return false;
+            return true;
+          })
+        );
+        if (!receivedStreamContent && overrideText === undefined) {
+          setMessage(trimmed);
+        }
+        setNotice({
+          tone: "error",
+          text: error instanceof Error ? error.message : "An unexpected error occurred.",
+        });
+      }
     } finally {
+      activeStreamIdRef.current = null;
+      abortControllerRef.current = null;
       setLoading(false);
     }
   }
@@ -479,12 +741,18 @@ function App() {
     return <AuthView onAuthenticated={(authedUser) => setUser(authedUser)} />;
   }
 
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null;
+  const activeMemoryCount = activeProjectId
+    ? memories.filter((m) => m.project_id === activeProjectId && m.status === "approved").length
+    : 0;
   const activeConversation =
     conversations.find((item) => item.id === activeConversationId) || null;
   const topbarTitle =
     activeNav === "chat"
-      ? activeConversation?.title || "New Conversation"
+      ? activeConversation?.title || (activeProject ? `${activeProject.name} — New Chat` : "New Chat")
       : SECTION_LABELS[activeNav];
+  const showWorkspaceDrawer =
+    activeNav === "chat" && Boolean(activeProject?.workspace_path) && filesPanelOpen;
 
   return (
     <div className="studio-shell">
@@ -515,7 +783,15 @@ function App() {
         onToggleArchived={() => setShowArchived((prev) => !prev)}
         projects={projects}
         activeProjectId={activeProjectId}
-        onChangeProject={setActiveProjectId}
+        onChangeProject={(pid) => void handleSelectProject(pid)}
+        onNewProject={() => {
+          setEditingProject(null);
+          setProjectModalOpen(true);
+        }}
+        onEditProject={(proj) => {
+          setEditingProject(proj);
+          setProjectModalOpen(true);
+        }}
         busy={loading}
         apiStatus={apiStatus}
         mobileOpen={mobileMenuOpen}
@@ -542,7 +818,9 @@ function App() {
             </button>
 
             <div className="topbar-breadcrumb">
-              <span className="topbar-section">{SECTION_LABELS[activeNav]}</span>
+              <span className="topbar-section">
+                {activeProject ? activeProject.name : SECTION_LABELS[activeNav]}
+              </span>
               <span className="topbar-sep" aria-hidden="true">
                 /
               </span>
@@ -559,11 +837,25 @@ function App() {
               <span>{apiStatus === "Online" ? "Connected" : apiStatus}</span>
             </span>
 
+            {activeNav === "chat" && activeProject?.workspace_path && (
+              <button
+                type="button"
+                className={`icon-button ${filesPanelOpen ? "active" : ""}`}
+                aria-label={filesPanelOpen ? "Hide project files" : "Show project files"}
+                aria-expanded={filesPanelOpen}
+                title="Project Files"
+                onClick={() => setFilesPanelOpen((prev) => !prev)}
+              >
+                <FolderCode size={17} aria-hidden="true" />
+              </button>
+            )}
+
             <button
               type="button"
               className="icon-button inspector-toggle"
               aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"}
               aria-expanded={inspectorOpen}
+              title="Session Inspector"
               onClick={() => setInspectorOpen((prev) => !prev)}
             >
               {inspectorOpen ? (
@@ -600,13 +892,43 @@ function App() {
                 message={message}
                 onChangeMessage={setMessage}
                 onSend={(override) => void handleSend(override)}
+                onStopGeneration={() => void handleStopGeneration()}
+                onEditAndResend={(mid, nextText) => void handleEditAndResend(mid, nextText)}
+                onRegenerate={(aid) => void handleRegenerate(aid)}
+                onSaveToMemory={(content) => void handleSaveToMemory(content)}
                 provider={provider}
                 providers={providers}
                 modelId={modelId}
                 models={models}
+                privacy={privacy}
                 providersLoading={providersLoading}
-                onChangeProvider={handleProviderChange}
-                onChangeModel={setModelId}
+                onSelectModel={handleSelectModel}
+                onOpenSettings={handleOpenSettings}
+                projects={projects}
+                activeProject={activeProject}
+                activeMemoryCount={activeMemoryCount}
+                onSelectProject={(pid) => void handleSelectProject(pid)}
+                onNewProject={() => {
+                  setEditingProject(null);
+                  setProjectModalOpen(true);
+                }}
+                onOpenFilesDrawer={() => setFilesPanelOpen(true)}
+                onEditProject={() => {
+                  if (activeProject) {
+                    setEditingProject(activeProject);
+                    setProjectModalOpen(true);
+                  }
+                }}
+                skills={skills}
+                activeSkillIds={activeSkillIds}
+                onToggleSkillId={handleToggleSkillId}
+                documents={documents}
+                attachedDocIds={attachedDocIds}
+                onToggleAttachDoc={handleToggleAttachDoc}
+                attachedWorkspaceFiles={attachedWorkspaceFiles}
+                onDetachWorkspaceFile={handleToggleAttachWorkspaceFile}
+                onRefreshWorkspace={loadWorkspaceData}
+                onNotice={setNotice}
                 failoverBanner={failoverBanner}
                 onDismissFailoverBanner={() => setFailoverBanner(null)}
                 notice={notice}
@@ -614,12 +936,19 @@ function App() {
               />
             )}
 
-            {activeNav === "documents" && (
-              <DocumentsView
-                documents={documents}
-                generatedFiles={generatedFiles}
+            {activeNav === "projects" && (
+              <ProjectsView
+                projects={projects}
                 activeProjectId={activeProjectId}
-                models={models}
+                onOpenProject={handleOpenProjectWorkspace}
+                onNewProject={() => {
+                  setEditingProject(null);
+                  setProjectModalOpen(true);
+                }}
+                onEditProject={(proj) => {
+                  setEditingProject(proj);
+                  setProjectModalOpen(true);
+                }}
                 onRefresh={loadWorkspaceData}
                 onNotice={setNotice}
               />
@@ -631,33 +960,88 @@ function App() {
                 memories={memories}
                 vaultNotes={vaultNotes}
                 activeProjectId={activeProjectId}
+                onNewProject={() => {
+                  setEditingProject(null);
+                  setProjectModalOpen(true);
+                }}
+                onEditProject={(proj) => {
+                  setEditingProject(proj);
+                  setProjectModalOpen(true);
+                }}
+                onSelectProject={(pid) => void handleSelectProject(pid)}
                 onRefresh={loadWorkspaceData}
                 onNotice={setNotice}
               />
             )}
 
-            {activeNav === "models" && (
-              <ModelsView
+            {activeNav === "skills" && (
+              <SkillsView
+                skills={skills}
+                projects={projects}
+                activeProjectId={activeProjectId}
+                onRefresh={loadWorkspaceData}
+                onNotice={setNotice}
+              />
+            )}
+
+            {activeNav === "plugins" && (
+              <PluginsView
+                plugins={plugins}
+                onRefresh={loadWorkspaceData}
+                onNotice={setNotice}
+              />
+            )}
+
+            {activeNav === "connectors" && (
+              <ConnectorsView
+                connectors={connectors}
+                onRefresh={loadWorkspaceData}
+                onNotice={setNotice}
+              />
+            )}
+
+            {(activeNav === "settings" || activeNav === "models") && (
+              <SettingsView
+                user={user}
+                activeTab={activeNav === "models" ? "models" : settingsTab}
+                onChangeTab={(nextTab) => {
+                  setSettingsTab(nextTab);
+                  if (activeNav === "models" && nextTab !== "models") {
+                    setActiveNav("settings");
+                  } else if (activeNav === "settings" && nextTab === "models") {
+                    setActiveNav("models");
+                  }
+                }}
+                privacy={privacy}
+                usage={usage}
+                readiness={readiness}
                 providers={providerDefs}
                 models={models}
                 failover={failover}
                 events={failoverEvents}
-                onRefresh={loadWorkspaceData}
-                onNotice={setNotice}
-              />
-            )}
-
-            {activeNav === "settings" && (
-              <SettingsView
-                user={user}
-                privacy={privacy}
-                usage={usage}
-                readiness={readiness}
+                onUseModelInChat={(nextProvider, nextModelId) => {
+                  handleSelectModel(nextProvider, nextModelId);
+                  setActiveNav("chat");
+                }}
                 onRefresh={loadWorkspaceData}
                 onNotice={setNotice}
               />
             )}
           </main>
+
+          {showWorkspaceDrawer && activeProject && (
+            <WorkspaceFilesPanel
+              key={activeProject.id}
+              project={activeProject}
+              attachedFiles={attachedWorkspaceFiles}
+              onToggleAttachFile={handleToggleAttachWorkspaceFile}
+              onEditFolder={() => {
+                setEditingProject(activeProject);
+                setProjectModalOpen(true);
+              }}
+              onNotice={setNotice}
+            />
+          )}
 
           {inspectorOpen && (
             <InspectorPanel
@@ -672,6 +1056,27 @@ function App() {
           )}
         </div>
       </div>
+
+      {projectModalOpen && (
+        <ProjectModal
+          key={editingProject?.id || "new"}
+          open={projectModalOpen}
+          editingProject={editingProject}
+          onClose={() => setProjectModalOpen(false)}
+          onSaved={async (saved) => {
+            await loadWorkspaceData();
+            await handleSelectProject(saved.archived ? null : saved.id);
+            setNotice({
+              tone: "success",
+              text: saved.archived
+                ? `Archived project "${saved.name}".`
+                : editingProject
+                  ? `Updated project "${saved.name}".`
+                  : `Created isolated project "${saved.name}".`,
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

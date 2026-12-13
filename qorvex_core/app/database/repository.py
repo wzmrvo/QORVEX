@@ -120,3 +120,24 @@ class ConversationRepository:
         )
 
         return result.data or []
+
+    def delete_messages_from(self, conversation_id: str, message_id: str) -> list[str]:
+        """Delete `message_id` and every subsequent message in `conversation_id`."""
+        messages = self.list_messages(conversation_id)
+        target_idx = next(
+            (idx for idx, m in enumerate(messages) if m.get("id") == message_id),
+            None,
+        )
+        if target_idx is None:
+            return []
+        to_delete = [str(m["id"]) for m in messages[target_idx:] if m.get("id")]
+        if not to_delete:
+            return []
+        (
+            self.client.table("messages")
+            .delete()
+            .eq("conversation_id", conversation_id)
+            .in_("id", to_delete)
+            .execute()
+        )
+        return to_delete

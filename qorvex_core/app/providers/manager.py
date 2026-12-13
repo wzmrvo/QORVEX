@@ -1,21 +1,23 @@
 from .anthropic_adapter import AnthropicProvider
 from .base import AIProvider
+from .freellmapi_adapter import FreeLLMAPIProvider
 from .gemini_adapter import GeminiProvider
 from .openai_adapter import OpenAIProvider
 from .registry import ProviderRegistry
 from .types import Message, ProviderResponse
 
-SUPPORTED_PROVIDERS: tuple[str, ...] = ("openai", "anthropic", "gemini")
+SUPPORTED_PROVIDERS: tuple[str, ...] = ("openai", "anthropic", "gemini", "freellmapi")
 
 
 class ProviderManager:
-    """Central manager for QORVEX AI providers (OpenAI, Anthropic, Gemini)."""
+    """Central manager for QORVEX AI providers (OpenAI, Anthropic, Gemini, FreeLLMAPI)."""
 
     def __init__(self):
         self.registry = ProviderRegistry()
         self.registry.register("openai", OpenAIProvider)
         self.registry.register("anthropic", AnthropicProvider)
         self.registry.register("gemini", GeminiProvider)
+        self.registry.register("freellmapi", FreeLLMAPIProvider)
 
     def get_provider(self, name: str):
         return self.registry.get(name)

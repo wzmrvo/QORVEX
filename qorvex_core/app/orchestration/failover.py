@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+import threading
 import time
 import uuid
 
@@ -28,7 +29,7 @@ class FailoverSettings:
     allow_cross_provider: bool = True
     allow_paid_fallback: bool = False
     preferred_providers: list[ProviderId] = field(
-        default_factory=lambda: ["gemini", "openai", "anthropic"]
+        default_factory=lambda: ["gemini", "freellmapi", "openai", "anthropic"]
     )
     preferred_models: list[str] = field(default_factory=list)
     min_capabilities: list[str] = field(default_factory=list)
@@ -74,19 +75,21 @@ class ExecutionOutcome:
     switch_notice: str | None
     failover_event: FailoverEvent | None
     context_compacted: bool
+    routed_via: str | None = None
 
 
 @dataclass(frozen=True)
 class StreamChunk:
     """Normalized stream event emitted to Web and Expo clients."""
 
-    kind: str  # "delta" | "switch" | "interrupted" | "done"
+    kind: str  # "delta" | "switch" | "interrupted" | "cancelled" | "done"
     text: str = ""
     provider: str | None = None
     model_id: str | None = None
     notice: str | None = None
     cost_classification: str | None = None
     partial_preserved: bool = False
+    routed_via: str | None = None
 
 
 @dataclass(frozen=True)
@@ -96,11 +99,12 @@ class StreamOutcome:
     provider: str
     model_id: str
     content: str
-    finish_reason: str  # "completed" | "interrupted"
+    finish_reason: str  # "completed" | "interrupted" | "cancelled"
     cost_classification: CostClassification
     failover_occurred: bool
     switch_notice: str | None
     failover_event: FailoverEvent | None
+    routed_via: str | None = None
 
 
 ModelInvoker = Callable[[ModelAvailability, list[Message]], ProviderResponse]
@@ -255,16 +259,80 @@ class FailoverOrchestrator:
         if not candidates:
             return None
 
-        def sort_key(item: ModelAvailability) -> tuple[int, int, int, float, int]:
+        def sort_key(item: ModelAvailability) -> tuple[int, int, int, int, float, int]:
             mid = item.metadata.model_id
             m_pref = model_rank.get(mid, 10_000)
-            free_first = 0 if item.access_status == AccessStatus.FREE_AVAILABLE else 1
+            free_first = (
+                0
+                if item.access_status == AccessStatus.FREE_AVAILABLE
+                else 1
+                if item.access_status == AccessStatus.UNVERIFIED and item.metadata.free_tier_eligible
+                else 2
+            )
             p_pref = provider_rank.get(item.metadata.provider, 100)
+            gateway_auto_first = 0 if mid == "freellmapi:auto" else 1
             bench = -float(scores.get(mid, 0.0))
             same_provider = 0 if item.metadata.provider == origin.metadata.provider else 1
-            return (m_pref, free_first, p_pref, bench, same_provider)
+            return (m_pref, free_first, p_pref, gateway_auto_first, bench, same_provider)
 
         candidates.sort(key=sort_key)
+        return candidates[0]
+
+    def select_auto_model(
+        self,
+        *,
+        required_capabilities: list[str] | None = None,
+        min_context_tokens: int = 0,
+        excluded_models: set[str] | None = None,
+        benchmark_scores: Mapping[str, float] | None = None,
+    ) -> ModelAvailability | None:
+        """Select the best eligible primary route for QORVEX Automatic AI mode."""
+        excluded = set(excluded_models or set())
+        req_caps = set(self.settings.min_capabilities) | set(required_capabilities or [])
+        scores = benchmark_scores or {}
+        provider_rank = {
+            pid: idx for idx, pid in enumerate(self.settings.preferred_providers)
+        }
+        model_rank = {
+            mid: idx for idx, mid in enumerate(self.settings.preferred_models)
+        }
+
+        candidates: list[ModelAvailability] = []
+        for candidate in self.catalog.list_models():
+            meta = candidate.metadata
+            if meta.provider not in SUPPORTED_PROVIDERS:
+                continue
+            if meta.model_id in excluded or meta.deprecated:
+                continue
+            if not meta.capabilities.supports(req_caps):
+                continue
+            if min_context_tokens > 0 and meta.context_window < min_context_tokens:
+                if meta.context_window < 512:
+                    continue
+            allowed, _ = self.spend_guard.check_model_allowed(candidate)
+            if not allowed:
+                continue
+            candidates.append(candidate)
+
+        if not candidates:
+            return None
+
+        def auto_sort_key(item: ModelAvailability) -> tuple[int, int, int, int, float]:
+            mid = item.metadata.model_id
+            m_pref = model_rank.get(mid, 10_000)
+            tier_rank = (
+                0
+                if item.access_status == AccessStatus.FREE_AVAILABLE
+                else 1
+                if item.access_status == AccessStatus.UNVERIFIED and item.metadata.free_tier_eligible
+                else 2
+            )
+            p_pref = provider_rank.get(item.metadata.provider, 100)
+            gateway_auto_first = 0 if mid == "freellmapi:auto" else 1
+            bench = -float(scores.get(mid, 0.0))
+            return (m_pref, tier_rank, p_pref, gateway_auto_first, bench)
+
+        candidates.sort(key=auto_sort_key)
         return candidates[0]
 
     def _build_switch_notice(
@@ -411,11 +479,18 @@ class FailoverOrchestrator:
                         switch_notice=switch_notice,
                         failover_event=event,
                         context_compacted=assembled.compacted,
+                        routed_via=response.get("routed_via"),
                     )
                 except ProviderError as err:
                     last_error = err
                     last_failure_class = err.failure_class
-                    if err.retryable and attempt < self.settings.max_transient_retries:
+                    # FreeLLMAPI handles internal retries/fallback; avoid duplicate retry loops.
+                    max_retries = (
+                        0
+                        if current.metadata.provider == "freellmapi"
+                        else self.settings.max_transient_retries
+                    )
+                    if err.retryable and attempt < max_retries:
                         attempt += 1
                         total_retries += 1
                         self._sleep(
@@ -426,6 +501,11 @@ class FailoverOrchestrator:
                     break
 
             excluded.add(current.metadata.model_id)
+            if current.metadata.provider == "freellmapi":
+                excluded.update(
+                    m.metadata.model_id
+                    for m in self.catalog.list_models(provider="freellmapi")
+                )
             if not self.settings.enabled:
                 assert last_error is not None
                 raise last_error
@@ -546,6 +626,11 @@ class FailoverOrchestrator:
                 last_failure_class = err.failure_class
                 self._update_catalog_from_error(current, err)
                 excluded.add(current.metadata.model_id)
+                if current.metadata.provider == "freellmapi":
+                    excluded.update(
+                        m.metadata.model_id
+                        for m in self.catalog.list_models(provider="freellmapi")
+                    )
                 has_delivered_text = bool("".join(delivered_parts))
 
                 if has_delivered_text and not controlled_continuation:
@@ -646,6 +731,309 @@ class FailoverOrchestrator:
                         cost_classification=next_cost.value,
                         partial_preserved=has_delivered_text,
                     )
+                )
+                current = fallback
+                is_fallback = True
+
+    def iter_stream(
+        self,
+        *,
+        model_id: str,
+        bundle: ContextBundle,
+        stream_invoker: StreamInvoker,
+        cancel_event: threading.Event | None = None,
+        required_capabilities: list[str] | None = None,
+        benchmark_scores: Mapping[str, float] | None = None,
+        controlled_continuation: bool = True,
+        outcome_holder: dict[str, StreamOutcome] | None = None,
+        routed_via_resolver: Callable[[], str | None] | None = None,
+    ) -> Iterator[StreamChunk]:
+        """Incremental streaming generator supporting real cancellation and live failover."""
+        original = self.catalog.get_model(model_id)
+        current = original
+        excluded: set[str] = set()
+        delivered_parts: list[str] = []
+        total_retries = 0
+        last_failure_class: FailureClass | None = None
+        switch_notice: str | None = None
+        failover_event: FailoverEvent | None = None
+        is_fallback = False
+
+        def _store(outcome: StreamOutcome) -> None:
+            if outcome_holder is not None:
+                outcome_holder["outcome"] = outcome
+
+        while True:
+            guard = self._effective_spend_guard(is_fallback=is_fallback)
+            cost = guard.authorize(current)
+
+            if cancel_event is not None and cancel_event.is_set():
+                partial = "".join(delivered_parts)
+                _store(
+                    StreamOutcome(
+                        provider=current.metadata.provider,
+                        model_id=current.metadata.model_id,
+                        content=partial,
+                        finish_reason="cancelled",
+                        cost_classification=cost,
+                        failover_occurred=current.metadata.model_id != original.metadata.model_id,
+                        switch_notice="Generation stopped.",
+                        failover_event=failover_event,
+                    )
+                )
+                yield StreamChunk(
+                    kind="cancelled",
+                    provider=current.metadata.provider,
+                    model_id=current.metadata.model_id,
+                    notice="Generation stopped.",
+                    partial_preserved=bool(partial),
+                )
+                return
+
+            partial_prefix = "".join(delivered_parts)
+            assembled = self.context_assembler.assemble(
+                bundle,
+                target_context_window=current.metadata.context_window,
+                continuation_prefix=partial_prefix or None,
+            )
+
+            try:
+                raw_iter = iter(stream_invoker(current, assembled.messages))
+                try:
+                    for delta in raw_iter:
+                        if cancel_event is not None and cancel_event.is_set():
+                            close_fn = getattr(raw_iter, "close", None)
+                            if callable(close_fn):
+                                close_fn()
+                            partial = "".join(delivered_parts)
+                            _store(
+                                StreamOutcome(
+                                    provider=current.metadata.provider,
+                                    model_id=current.metadata.model_id,
+                                    content=partial,
+                                    finish_reason="cancelled",
+                                    cost_classification=cost,
+                                    failover_occurred=current.metadata.model_id != original.metadata.model_id,
+                                    switch_notice="Generation stopped.",
+                                    failover_event=failover_event,
+                                )
+                            )
+                            yield StreamChunk(
+                                kind="cancelled",
+                                provider=current.metadata.provider,
+                                model_id=current.metadata.model_id,
+                                notice="Generation stopped.",
+                                partial_preserved=bool(partial),
+                            )
+                            return
+
+                        if delta:
+                            delivered_parts.append(delta)
+                            yield StreamChunk(
+                                kind="delta",
+                                text=delta,
+                                provider=current.metadata.provider,
+                                model_id=current.metadata.model_id,
+                            )
+                finally:
+                    close_fn = getattr(raw_iter, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+
+                if cancel_event is not None and cancel_event.is_set():
+                    partial = "".join(delivered_parts)
+                    _store(
+                        StreamOutcome(
+                            provider=current.metadata.provider,
+                            model_id=current.metadata.model_id,
+                            content=partial,
+                            finish_reason="cancelled",
+                            cost_classification=cost,
+                            failover_occurred=current.metadata.model_id != original.metadata.model_id,
+                            switch_notice="Generation stopped.",
+                            failover_event=failover_event,
+                        )
+                    )
+                    yield StreamChunk(
+                        kind="cancelled",
+                        provider=current.metadata.provider,
+                        model_id=current.metadata.model_id,
+                        notice="Generation stopped.",
+                        partial_preserved=bool(partial),
+                    )
+                    return
+
+                full_text = "".join(delivered_parts)
+                failover_occurred = current.metadata.model_id != original.metadata.model_id
+                if failover_occurred:
+                    failure_for_event = last_failure_class or FailureClass.MODEL_UNAVAILABLE
+                    switch_notice = self._build_switch_notice(
+                        original, current, failure_for_event, cost
+                    )
+                    failover_event = self._record_event(
+                        conversation_id=bundle.conversation_id,
+                        original=original,
+                        replacement=current,
+                        failure_class=failure_for_event,
+                        retry_attempts=total_retries,
+                        fallback_decision=(
+                            "continued_after_partial" if partial_prefix else "restarted_before_first_token"
+                        ),
+                        cost_classification=cost,
+                        execution_result="completed",
+                        user_notice=switch_notice,
+                    )
+
+                routed_via = routed_via_resolver() if routed_via_resolver else None
+                _store(
+                    StreamOutcome(
+                        provider=current.metadata.provider,
+                        model_id=current.metadata.model_id,
+                        content=full_text,
+                        finish_reason="completed",
+                        cost_classification=cost,
+                        failover_occurred=failover_occurred,
+                        switch_notice=switch_notice,
+                        failover_event=failover_event,
+                        routed_via=routed_via,
+                    )
+                )
+                yield StreamChunk(
+                    kind="done",
+                    provider=current.metadata.provider,
+                    model_id=current.metadata.model_id,
+                    cost_classification=cost.value,
+                    routed_via=routed_via,
+                )
+                return
+
+            except ProviderError as err:
+                if cancel_event is not None and cancel_event.is_set():
+                    partial = "".join(delivered_parts)
+                    _store(
+                        StreamOutcome(
+                            provider=current.metadata.provider,
+                            model_id=current.metadata.model_id,
+                            content=partial,
+                            finish_reason="cancelled",
+                            cost_classification=cost,
+                            failover_occurred=current.metadata.model_id != original.metadata.model_id,
+                            switch_notice="Generation stopped.",
+                            failover_event=failover_event,
+                        )
+                    )
+                    yield StreamChunk(
+                        kind="cancelled",
+                        provider=current.metadata.provider,
+                        model_id=current.metadata.model_id,
+                        notice="Generation stopped.",
+                        partial_preserved=bool(partial),
+                    )
+                    return
+
+                last_failure_class = err.failure_class
+                self._update_catalog_from_error(current, err)
+                excluded.add(current.metadata.model_id)
+                has_delivered_text = bool("".join(delivered_parts))
+
+                if has_delivered_text and not controlled_continuation:
+                    partial_text = "".join(delivered_parts)
+                    notice = (
+                        f"{current.metadata.display_name} interrupted after partial output "
+                        f"({err.failure_class.value}). Partial response preserved."
+                    )
+                    failover_event = self._record_event(
+                        conversation_id=bundle.conversation_id,
+                        original=original,
+                        replacement=None,
+                        failure_class=err.failure_class,
+                        retry_attempts=total_retries,
+                        fallback_decision="preserved_partial_no_replay",
+                        cost_classification=cost,
+                        execution_result="interrupted",
+                        user_notice=notice,
+                    )
+                    _store(
+                        StreamOutcome(
+                            provider=current.metadata.provider,
+                            model_id=current.metadata.model_id,
+                            content=partial_text,
+                            finish_reason="interrupted",
+                            cost_classification=cost,
+                            failover_occurred=False,
+                            switch_notice=notice,
+                            failover_event=failover_event,
+                        )
+                    )
+                    yield StreamChunk(
+                        kind="interrupted",
+                        provider=current.metadata.provider,
+                        model_id=current.metadata.model_id,
+                        notice=notice,
+                        partial_preserved=True,
+                    )
+                    return
+
+                fallback = (
+                    self.select_fallback(
+                        original.metadata.model_id,
+                        required_capabilities=required_capabilities,
+                        min_context_tokens=estimate_messages_tokens(bundle.messages),
+                        excluded_models=excluded,
+                        benchmark_scores=benchmark_scores,
+                    )
+                    if self.settings.enabled
+                    else None
+                )
+                if fallback is None:
+                    partial_text = "".join(delivered_parts)
+                    if has_delivered_text:
+                        notice = (
+                            f"{current.metadata.display_name} interrupted ({err.failure_class.value}). "
+                            "Partial output preserved; no eligible fallback available."
+                        )
+                        failover_event = self._record_event(
+                            conversation_id=bundle.conversation_id,
+                            original=original,
+                            replacement=None,
+                            failure_class=err.failure_class,
+                            retry_attempts=total_retries,
+                            fallback_decision="interrupted_no_eligible_fallback",
+                            cost_classification=cost,
+                            execution_result="interrupted",
+                            user_notice=notice,
+                        )
+                        _store(
+                            StreamOutcome(
+                                provider=current.metadata.provider,
+                                model_id=current.metadata.model_id,
+                                content=partial_text,
+                                finish_reason="interrupted",
+                                cost_classification=cost,
+                                failover_occurred=False,
+                                switch_notice=notice,
+                                failover_event=failover_event,
+                            )
+                        )
+                        yield StreamChunk(
+                            kind="interrupted",
+                            provider=current.metadata.provider,
+                            model_id=current.metadata.model_id,
+                            notice=notice,
+                            partial_preserved=True,
+                        )
+                        return
+                    raise
+
+                next_cost = self._effective_spend_guard(is_fallback=True).authorize(fallback)
+                notice = self._build_switch_notice(original, fallback, err.failure_class, next_cost)
+                yield StreamChunk(
+                    kind="switch",
+                    provider=fallback.metadata.provider,
+                    model_id=fallback.metadata.model_id,
+                    notice=notice,
+                    cost_classification=next_cost.value,
+                    partial_preserved=has_delivered_text,
                 )
                 current = fallback
                 is_fallback = True

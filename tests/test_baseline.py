@@ -82,6 +82,15 @@ class InMemoryConversationRepo:
     def list_messages(self, conversation_id):
         return list(self.messages.get(conversation_id, []))
 
+    def delete_messages_from(self, conversation_id, message_id):
+        msgs = self.messages.get(conversation_id, [])
+        idx = next((i for i, m in enumerate(msgs) if m.get("id") == message_id), None)
+        if idx is None:
+            return []
+        deleted = [m["id"] for m in msgs[idx:]]
+        self.messages[conversation_id] = msgs[:idx]
+        return deleted
+
 
 class DummyProvider(AIProvider):
     name = "dummy"
@@ -290,13 +299,13 @@ class ProviderRegistryTests(unittest.TestCase):
 
 
 class ProviderManagerRegistrationTests(unittest.TestCase):
-    def test_official_three_providers_registered_and_legacy_excluded(self):
+    def test_official_four_providers_registered_and_legacy_excluded(self):
         manager = ProviderManager()
         registered = manager.list_providers()
-        self.assertEqual(registered, ["openai", "anthropic", "gemini"])
+        self.assertEqual(registered, ["openai", "anthropic", "gemini", "freellmapi"])
         self.assertEqual(tuple(registered), SUPPORTED_PROVIDERS)
         self.assertNotIn("deepseek", registered)
-        self.assertNotIn("freellmapi", registered)
+        self.assertNotIn("mistral", registered)
 
         with self.assertRaises(ValueError):
             manager.get_provider("deepseek")

@@ -65,13 +65,13 @@ def _mark_paid_configured(catalog: ModelCatalog, model_id: str) -> None:
 
 
 class CatalogAndAccessStateTests(unittest.TestCase):
-    def test_strictly_three_providers_and_rejects_excluded(self):
+    def test_strictly_four_providers_and_rejects_excluded(self):
         catalog = ModelCatalog(env={})
         providers = [p.provider for p in catalog.list_providers()]
         self.assertEqual(tuple(providers), SUPPORTED_PROVIDERS)
-        self.assertEqual(providers, ["openai", "anthropic", "gemini"])
+        self.assertEqual(providers, ["openai", "anthropic", "gemini", "freellmapi"])
 
-        for excluded in ("deepseek", "freellmapi", "mistral", "xai"):
+        for excluded in ("deepseek", "mistral", "xai"):
             with self.assertRaises(ValueError):
                 catalog.get_provider_definition(excluded)
             with self.assertRaises(ValueError):
@@ -621,7 +621,7 @@ class CatalogAndFailoverEndpointsTests(unittest.TestCase):
         body = cat.json()
         self.assertEqual(
             [p["provider"] for p in body["providers"]],
-            ["openai", "anthropic", "gemini"],
+            ["openai", "anthropic", "gemini", "freellmapi"],
         )
         self.assertGreater(len(body["models"]), 10)
 

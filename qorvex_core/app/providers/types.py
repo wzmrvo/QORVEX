@@ -1,4 +1,4 @@
-from typing import Literal, TypedDict, NotRequired
+from typing import Any, Literal, TypedDict, NotRequired
 
 Role = Literal["system", "user", "assistant", "tool"]
 
@@ -13,6 +13,7 @@ class ProviderOptions(TypedDict):
     max_tokens: NotRequired[int]
     temperature: NotRequired[float]
     stream: NotRequired[bool]
+    meta_out: NotRequired[dict[str, Any]]
 
 class ProviderCapabilities(TypedDict):
     max_context_tokens: int
@@ -26,3 +27,4 @@ class ProviderResponse(TypedDict):
     finish_reason: Literal["completed", "length", "error", "cancelled"]
     usage: NotRequired[dict]  # input_tokens, output_tokens, etc.
     model: NotRequired[str]
+    routed_via: NotRequired[str]

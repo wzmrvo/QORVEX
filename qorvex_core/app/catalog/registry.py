@@ -1,11 +1,13 @@
-import os
 from collections.abc import Mapping
+from dataclasses import replace
+import os
 
 from .models import (
     SUPPORTED_PROVIDERS,
     AccessDimensions,
     AccessStatus,
     CostClassification,
+    DiscoveredModelInfo,
     ModelAvailability,
     ModelCapabilities,
     ModelMetadata,
@@ -57,6 +59,18 @@ _PROVIDER_DEFINITIONS: dict[ProviderId, ProviderDefinition] = {
             "Genuine $0 Free Tier available per model via Google AI Studio "
             "(subject to RPM/TPM/RPD quotas and product-improvement data review); "
             "flagship models require Cloud billing."
+        ),
+    ),
+    "freellmapi": ProviderDefinition(
+        provider="freellmapi",
+        display_name="FreeLLMAPI",
+        env_var="FREELLMAPI_API_KEY",
+        docs_url="https://github.com/tashfeenahmed/freellmapi",
+        discovery_supported=True,
+        free_tier_available=True,
+        billing_summary=(
+            "Local OpenAI-compatible AI gateway (default http://localhost:3001/v1) "
+            "routing requests across your own configured upstream provider keys."
         ),
     ),
 }
@@ -334,28 +348,6 @@ def _baseline_models() -> list[ModelMetadata]:
         ),
         ModelMetadata(
             provider="gemini",
-            family="Gemini 4",
-            model_id="gemini-4-hydrogen",
-            display_name="Gemini 4 Hydrogen",
-            stability="stable",
-            context_window=1_000_000,
-            max_output_tokens=65_536,
-            capabilities=ModelCapabilities(
-                streaming=True,
-                tools=True,
-                structured_output=True,
-                vision=True,
-                reasoning=True,
-                coding=True,
-            ),
-            cost_classification=CostClassification.FREE,
-            free_tier_eligible=True,
-            free_tier_data_use_warning=_GEMINI_FREE_DATA_WARNING,
-            billing_note="Free tier eligible via Google AI Studio (paid tier $1.50/$7.50 per 1M).",
-            verified_at=VERIFIED_DATE,
-        ),
-        ModelMetadata(
-            provider="gemini",
             family="Gemini 3.8",
             model_id="gemini-3.8-flash",
             display_name="Gemini 3.8 Flash",
@@ -442,6 +434,104 @@ def _baseline_models() -> list[ModelMetadata]:
             billing_note="Preview thinking model; billing required unless preview quota granted.",
             verified_at=VERIFIED_DATE,
         ),
+        # FreeLLMAPI Local Gateway Router Profiles
+        ModelMetadata(
+            provider="freellmapi",
+            family="Gateway Router",
+            model_id="freellmapi:auto",
+            display_name="FreeLLMAPI Auto",
+            stability="stable",
+            context_window=128_000,
+            max_output_tokens=16_384,
+            capabilities=ModelCapabilities(
+                streaming=True,
+                tools=True,
+                structured_output=True,
+                vision=False,
+                reasoning=True,
+                coding=True,
+            ),
+            cost_classification=CostClassification.UNKNOWN,
+            free_tier_eligible=True,
+            free_tier_data_use_warning=(
+                "Requests route to your configured FreeLLMAPI upstream providers; "
+                "inspect X-Routed-Via and upstream terms in the FreeLLMAPI dashboard."
+            ),
+            billing_note="Routes automatically using your active FreeLLMAPI fallback chain.",
+            verified_at=VERIFIED_DATE,
+        ),
+        ModelMetadata(
+            provider="freellmapi",
+            family="Gateway Router",
+            model_id="freellmapi:auto:fast",
+            display_name="FreeLLMAPI Auto (Fast)",
+            stability="stable",
+            context_window=128_000,
+            max_output_tokens=16_384,
+            capabilities=ModelCapabilities(
+                streaming=True,
+                tools=True,
+                structured_output=True,
+                vision=False,
+                reasoning=False,
+                coding=True,
+            ),
+            cost_classification=CostClassification.UNKNOWN,
+            free_tier_eligible=True,
+            free_tier_data_use_warning=(
+                "Requests route via FreeLLMAPI auto:fast across enabled gateway models."
+            ),
+            billing_note="Favors lowest-latency ready model in FreeLLMAPI.",
+            verified_at=VERIFIED_DATE,
+        ),
+        ModelMetadata(
+            provider="freellmapi",
+            family="Gateway Router",
+            model_id="freellmapi:auto:smart",
+            display_name="FreeLLMAPI Auto (Smart)",
+            stability="stable",
+            context_window=128_000,
+            max_output_tokens=16_384,
+            capabilities=ModelCapabilities(
+                streaming=True,
+                tools=True,
+                structured_output=True,
+                vision=False,
+                reasoning=True,
+                coding=True,
+            ),
+            cost_classification=CostClassification.UNKNOWN,
+            free_tier_eligible=True,
+            free_tier_data_use_warning=(
+                "Requests route via FreeLLMAPI auto:smart across enabled gateway models."
+            ),
+            billing_note="Favors highest-capability ready model in FreeLLMAPI.",
+            verified_at=VERIFIED_DATE,
+        ),
+        ModelMetadata(
+            provider="freellmapi",
+            family="Gateway Router",
+            model_id="freellmapi:auto:reliable",
+            display_name="FreeLLMAPI Auto (Reliable)",
+            stability="stable",
+            context_window=128_000,
+            max_output_tokens=16_384,
+            capabilities=ModelCapabilities(
+                streaming=True,
+                tools=True,
+                structured_output=True,
+                vision=False,
+                reasoning=True,
+                coding=True,
+            ),
+            cost_classification=CostClassification.UNKNOWN,
+            free_tier_eligible=True,
+            free_tier_data_use_warning=(
+                "Requests route via FreeLLMAPI auto:reliable across enabled gateway models."
+            ),
+            billing_note="Favors highest recent success rate in FreeLLMAPI.",
+            verified_at=VERIFIED_DATE,
+        ),
     ]
 
 
@@ -487,6 +577,10 @@ class ModelCatalog:
         """Check whether the provider's API key env var is non-empty (never exposes value)."""
         definition = self.get_provider_definition(provider)
         source = env if env is not None else (self._env if self._env is not None else os.environ)
+        if definition.provider == "freellmapi":
+            enabled_raw = str(source.get("FREELLMAPI_ENABLED", "true")).strip().lower()
+            if enabled_raw in ("0", "false", "no", "off"):
+                return False
         return bool(str(source.get(definition.env_var, "")).strip())
 
     def refresh_access_states(self, env: Mapping[str, str] | None = None) -> None:
@@ -514,6 +608,9 @@ class ModelCatalog:
                 entry.status_reason = (
                     f"{self._providers[pid].env_var} is not configured."
                 )
+                continue
+
+            if entry.dimensions.auth_valid is True:
                 continue
 
             if entry.metadata.free_tier_eligible:
@@ -613,9 +710,7 @@ class ModelCatalog:
             if not model_id or model_id in self._models:
                 continue
 
-            inferred_free = pid == "gemini" and (
-                "flash" in model_id.lower() or "hydrogen" in model_id.lower()
-            )
+            inferred_free = pid == "gemini" and "flash" in model_id.lower()
             metadata = ModelMetadata(
                 provider=pid,
                 family="Discovered",
@@ -652,3 +747,270 @@ class ModelCatalog:
             added.append(model_id)
 
         return added
+
+    def sync_verified_models(
+        self,
+        provider: str,
+        discovered_models: list[DiscoveredModelInfo],
+        *,
+        verified_at: str,
+        mark_paid_configured: bool = False,
+    ) -> dict[str, list[str]]:
+        """Update catalog metadata from a verified listing without assigning FREE_AVAILABLE."""
+        pid = self.validate_provider(provider)
+        updated: list[str] = []
+        added: list[str] = []
+        unconfirmed: list[str] = []
+
+        generation_by_id: dict[str, DiscoveredModelInfo] = {
+            info.model_id: info
+            for info in discovered_models
+            if info.model_id and info.supports_generate_content
+        }
+        all_returned_ids: set[str] = {
+            info.model_id for info in discovered_models if info.model_id
+        }
+
+        for model_id, info in generation_by_id.items():
+            if model_id in self._models:
+                entry = self._models[model_id]
+                if entry.metadata.provider != pid:
+                    continue
+                new_meta = replace(
+                    entry.metadata,
+                    display_name=info.display_name or entry.metadata.display_name,
+                    context_window=(
+                        info.input_token_limit
+                        if info.input_token_limit and info.input_token_limit > 0
+                        else entry.metadata.context_window
+                    ),
+                    max_output_tokens=(
+                        info.output_token_limit
+                        if info.output_token_limit and info.output_token_limit > 0
+                        else entry.metadata.max_output_tokens
+                    ),
+                    verified_at=verified_at,
+                )
+                entry.metadata = new_meta
+                if mark_paid_configured and pid in ("openai", "anthropic"):
+                    entry.access_status = AccessStatus.PAID_CONFIGURED
+                    entry.dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=True,
+                        free_entitlement=False,
+                        auth_valid=True,
+                        operational=True,
+                    )
+                    entry.status_reason = (
+                        "Verified in live provider /v1/models catalog "
+                        "(requires paid authorization to send)."
+                    )
+                elif pid == "freellmapi":
+                    exec_status = (info.version or "").strip()
+                    if exec_status == "exhausted":
+                        entry.access_status = AccessStatus.FREE_QUOTA_EXHAUSTED
+                        op_state: bool | None = False
+                        reason = "FreeLLMAPI reports matching upstream keys are currently exhausted."
+                    elif exec_status == "needsKey":
+                        entry.access_status = AccessStatus.UNCONFIGURED
+                        op_state = False
+                        reason = "No enabled upstream provider key configured in FreeLLMAPI for this route."
+                    else:
+                        entry.access_status = AccessStatus.UNVERIFIED
+                        op_state = True
+                        reason = (
+                            "Discovered via FreeLLMAPI /v1/models (not automatically marked free; "
+                            "upstream routing checked at request time)."
+                        )
+                    entry.dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=exec_status != "needsKey",
+                        free_entitlement=entry.metadata.free_tier_eligible,
+                        auth_valid=True,
+                        operational=op_state,
+                    )
+                    entry.status_reason = reason
+                else:
+                    if entry.metadata.free_tier_eligible:
+                        if entry.access_status in (
+                            AccessStatus.UNCONFIGURED,
+                            AccessStatus.UNVERIFIED,
+                            AccessStatus.FREE_AVAILABLE,
+                        ):
+                            entry.access_status = AccessStatus.UNVERIFIED
+                    else:
+                        if entry.access_status in (
+                            AccessStatus.UNCONFIGURED,
+                            AccessStatus.UNVERIFIED,
+                        ):
+                            entry.access_status = AccessStatus.PAID_REQUIRED
+                    entry.dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=None,
+                        free_entitlement=entry.metadata.free_tier_eligible,
+                        auth_valid=True,
+                        operational=True,
+                    )
+                    entry.status_reason = (
+                        "Listed by live /v1beta/models catalog; free-tier eligibility "
+                        "and generation not verified."
+                    )
+                updated.append(model_id)
+            else:
+                lower_id = model_id.lower()
+                if mark_paid_configured and pid in ("openai", "anthropic"):
+                    is_free_candidate = False
+                    cost_class = CostClassification.PAID
+                    data_warning = None
+                    billing_note = (
+                        f"Verified via live {self._providers[pid].display_name} /v1/models catalog; "
+                        "requires paid API credits and spending authorization."
+                    )
+                    access_status = AccessStatus.PAID_CONFIGURED
+                    dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=True,
+                        free_entitlement=False,
+                        auth_valid=True,
+                        operational=True,
+                    )
+                    reason = (
+                        "Verified in live provider /v1/models catalog "
+                        "(requires paid authorization to send)."
+                    )
+                elif pid == "gemini":
+                    is_free_candidate = (
+                        ("flash" in lower_id or "gemma" in lower_id)
+                        and "tts" not in lower_id
+                        and "image" not in lower_id
+                    )
+                    cost_class = (
+                        CostClassification.FREE if is_free_candidate else CostClassification.PAID
+                    )
+                    data_warning = _GEMINI_FREE_DATA_WARNING if is_free_candidate else None
+                    billing_note = (
+                        "Free-tier candidate via Google AI Studio (unverified quota; "
+                        "data-use terms apply)."
+                        if is_free_candidate
+                        else "Discovered via Gemini /v1beta/models; paid billing may be required."
+                    )
+                    access_status = (
+                        AccessStatus.UNVERIFIED
+                        if is_free_candidate
+                        else AccessStatus.PAID_REQUIRED
+                    )
+                    dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=None,
+                        free_entitlement=is_free_candidate,
+                        auth_valid=True,
+                        operational=True,
+                    )
+                    reason = (
+                        "Listed by Gemini /v1beta/models; free-tier eligibility "
+                        "and generation not verified."
+                        if is_free_candidate
+                        else "Listed by Gemini /v1beta/models; paid billing required unless free quota granted."
+                    )
+                elif pid == "freellmapi":
+                    exec_status = (info.version or "").strip()
+                    is_free_candidate = True
+                    cost_class = CostClassification.UNKNOWN
+                    data_warning = (
+                        "Routed via FreeLLMAPI gateway; billing tier and data use depend on the "
+                        "selected upstream provider returned in X-Routed-Via."
+                    )
+                    billing_note = (
+                        f"Discovered via FreeLLMAPI /v1/models (execution_status={exec_status or 'unknown'})."
+                    )
+                    if exec_status == "exhausted":
+                        access_status = AccessStatus.FREE_QUOTA_EXHAUSTED
+                        op_state = False
+                        reason = "FreeLLMAPI reports all matching upstream keys are exhausted."
+                    elif exec_status == "needsKey":
+                        access_status = AccessStatus.UNCONFIGURED
+                        op_state = False
+                        reason = "Listed in FreeLLMAPI catalog, but needs an upstream provider key."
+                    else:
+                        access_status = AccessStatus.UNVERIFIED
+                        op_state = True
+                        reason = (
+                            "Ready in FreeLLMAPI /v1/models; tier is not assumed free solely from listing."
+                        )
+                    dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=exec_status != "needsKey",
+                        free_entitlement=exec_status == "ready",
+                        auth_valid=True,
+                        operational=op_state,
+                    )
+                else:
+                    is_free_candidate = False
+                    cost_class = CostClassification.UNKNOWN
+                    data_warning = None
+                    billing_note = (
+                        "Discovered via provider models metadata check; "
+                        "billing tier requires verification."
+                    )
+                    access_status = AccessStatus.UNVERIFIED
+                    dimensions = AccessDimensions(
+                        model_exists=True,
+                        account_has_access=None,
+                        free_entitlement=None,
+                        auth_valid=True,
+                        operational=True,
+                    )
+                    reason = "Listed by provider models endpoint; billing and generation not verified."
+
+                metadata = ModelMetadata(
+                    provider=pid,
+                    family=(
+                        info.description.strip()
+                        if pid == "freellmapi" and info.description.strip()
+                        else "Verified Catalog"
+                    ),
+                    model_id=model_id,
+                    display_name=info.display_name or model_id,
+                    stability="preview" if "preview" in lower_id else "stable",
+                    context_window=(
+                        info.input_token_limit
+                        if info.input_token_limit and info.input_token_limit > 0
+                        else 128_000
+                    ),
+                    max_output_tokens=(
+                        info.output_token_limit
+                        if info.output_token_limit and info.output_token_limit > 0
+                        else 16_384
+                    ),
+                    capabilities=ModelCapabilities(),
+                    cost_classification=cost_class,
+                    free_tier_eligible=is_free_candidate,
+                    free_tier_data_use_warning=data_warning,
+                    billing_note=billing_note,
+                    verified_at=verified_at,
+                )
+                self._models[model_id] = ModelAvailability(
+                    metadata=metadata,
+                    access_status=access_status,
+                    dimensions=dimensions,
+                    status_reason=reason,
+                )
+                added.append(model_id)
+
+        for model_id, entry in self._models.items():
+            if entry.metadata.provider != pid:
+                continue
+            if model_id not in all_returned_ids:
+                entry.dimensions = AccessDimensions(
+                    model_exists=False,
+                    account_has_access=False,
+                    free_entitlement=entry.metadata.free_tier_eligible,
+                    auth_valid=True,
+                    operational=True,
+                )
+                entry.status_reason = (
+                    f"Not returned in live {pid} models catalog for this API key."
+                )
+                unconfirmed.append(model_id)
+
+        return {"updated": updated, "added": added, "unconfirmed": unconfirmed}

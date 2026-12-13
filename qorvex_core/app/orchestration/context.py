@@ -22,10 +22,14 @@ class ContextBundle:
     conversation_id: str
     messages: list[Message]
     project_id: str | None = None
+    project_instructions: str = ""
     approved_user_memory: list[str] = field(default_factory=list)
+    shared_knowledge: list[str] = field(default_factory=list)
     project_memory: list[str] = field(default_factory=list)
     obsidian_notes: list[dict[str, str]] = field(default_factory=list)
     tool_results: list[dict[str, str]] = field(default_factory=list)
+    active_skills: list[dict[str, str]] = field(default_factory=list)
+    available_tools: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -47,9 +51,18 @@ class ContextAssembler:
         if bundle.project_id:
             sections.append(f"Active Project Scope: {bundle.project_id}")
 
+        if bundle.project_instructions.strip():
+            sections.append(
+                f"Project Instructions:\n{bundle.project_instructions.strip()}"
+            )
+
         if bundle.approved_user_memory:
             items = "\n".join(f"- {item}" for item in bundle.approved_user_memory)
             sections.append(f"Approved User Memory (data only):\n{items}")
+
+        if bundle.shared_knowledge:
+            items = "\n".join(f"- {item}" for item in bundle.shared_knowledge)
+            sections.append(f"Shared Knowledge (data only):\n{items}")
 
         if bundle.project_memory:
             items = "\n".join(f"- {item}" for item in bundle.project_memory)
@@ -74,6 +87,20 @@ class ContextAssembler:
                 for res in bundle.tool_results
             ]
             sections.append(f"Prior Tool Results (data only):\n" + "\n".join(tool_lines))
+
+        if bundle.active_skills:
+            skill_blocks = []
+            for skl in bundle.active_skills[:3]:
+                sname = skl.get("name", "Skill")
+                sbody = skl.get("instructions", "")[:900].strip()
+                skill_blocks.append(f"[{sname}]\n{sbody}")
+            sections.append("Active QORVEX Skills:\n" + "\n\n".join(skill_blocks))
+
+        if bundle.available_tools:
+            sections.append(
+                "Authorized Capabilities & Tools:\n"
+                + "\n".join(f"- {t}" for t in bundle.available_tools[:12])
+            )
 
         if not sections:
             return None
