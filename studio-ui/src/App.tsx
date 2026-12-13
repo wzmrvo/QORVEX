@@ -1,80 +1,46 @@
-
 import { useEffect, useState } from "react";
+import { Menu, PanelRightClose, PanelRightOpen } from "lucide-react";
 import {
-  Activity, Bot, Brain, ChevronDown, ChevronRight,
-  Code2, Command, Folder, GitBranch, LayoutDashboard,
-  MessageSquare, Paperclip, Plus, Search, Send,
-  Settings, ShieldCheck, Sparkles, Terminal, Workflow,
-  Zap, Trash2
-} from "lucide-react";
+  API_URL,
+  deleteConversationApi,
+  fetchConversationDetail,
+  fetchConversations,
+  fetchProviders,
+  renameConversationApi,
+  sendChatMessage,
+} from "./api";
+import { ChatWorkspace } from "./components/ChatWorkspace";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { SecondaryViews } from "./components/SecondaryViews";
+import { Sidebar } from "./components/Sidebar";
+import type {
+  ApiStatus,
+  ChatMessage,
+  Conversation,
+  NavSection,
+  NoticeState,
+} from "./types";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:8000";
-
-const agents = [
-  { name: "Planner", role: "Architecture & planning", status: "Ready", icon: Brain },
-  { name: "Developer", role: "Code implementation", status: "Ready", icon: Code2 },
-  { name: "Reviewer", role: "Code quality & security", status: "Offline", icon: ShieldCheck },
-];
-
-type Conversation = {
-  id: string;
-  title: string;
-  created_at: string;
-  updated_at: string;
+const SECTION_LABELS: Record<NavSection, string> = {
+  chat: "Chat",
+  models: "Models",
+  knowledge: "Knowledge",
+  workspace: "Workspace",
 };
-
-type ChatMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  provider?: string;
-};
-
-type ConversationDetail = {
-  conversation: Conversation;
-  messages: ChatMessage[];
-};
-
-async function fetchConversationDetail(
-  conversationId: string
-): Promise<ConversationDetail> {
-  const response = await fetch(
-    `${API_URL}/api/conversations/${conversationId}`
-  );
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw new Error(data.detail || "Could not open conversation.");
-  }
-
-  const savedMessages: ChatMessage[] = (data.messages || []).map(
-    (item: any) => ({
-      id: item.id,
-      role: item.role,
-      content: item.content,
-      provider: item.provider || undefined,
-    })
-  );
-
-  return {
-    conversation: data.conversation,
-    messages: savedMessages,
-  };
-}
 
 function App() {
   const [provider, setProvider] = useState("");
   const [providers, setProviders] = useState<string[]>([]);
   const [providersLoading, setProvidersLoading] = useState(true);
-  const [apiStatus, setApiStatus] = useState("Checking");
+  const [apiStatus, setApiStatus] = useState<ApiStatus>("Checking");
 
-  const [project, setProject] = useState("QORVEX Studio");
+  const [activeNav, setActiveNav] = useState<NavSection>("chat");
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const [message, setMessage] = useState("");
-  const [notice, setNotice] = useState("");
-  const [activeNav, setActiveNav] = useState("Workspace");
-  const [agent, setAgent] = useState("Planner");
-
+  const [notice, setNotice] = useState<NoticeState>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -83,274 +49,147 @@ function App() {
   const [conversationsLoading, setConversationsLoading] = useState(true);
   const [openingConversationId, setOpeningConversationId] = useState<string | null>(null);
 
-  const formatProvider = (name: string) =>
-    name.charAt(0).toUpperCase() + name.slice(1);
-
-  // Load registered providers.
-  async function loadProviders() {
-    try {
-      const response = await fetch(`${API_URL}/api/providers`);
-
-      if (!response.ok) {
-        throw new Error("Could not retrieve providers.");
-      }
-
-      const data = await response.json();
-      const registeredProviders: string[] = data.providers || [];
-
-      setProviders(registeredProviders);
-
-      if (registeredProviders.length > 0) {
-        setProvider((current) =>
-          registeredProviders.includes(current)
-            ? current
-            : registeredProviders[0]
-        );
-      } else {
-        setProvider("");
-      }
-
-      setApiStatus("Online");
-    } catch {
-      setApiStatus("Offline");
-      setNotice("Cannot connect to QORVEX backend. Make sure FastAPI is running.");
-    } finally {
-      setProvidersLoading(false);
-    }
-  }
-
-  // Load saved conversations from the backend.
-  async function loadConversations() {
+  async function refreshConversations(): Promise<Conversation[]> {
     setConversationsLoading(true);
-
     try {
-      const response = await fetch(`${API_URL}/api/conversations`);
-
-      if (!response.ok) {
-        throw new Error("Could not retrieve conversation history.");
-      }
-
-      const data = await response.json();
-      const savedConversations: Conversation[] = data.conversations || [];
-
-      setConversations(savedConversations);
-      return savedConversations;
+      const saved = await fetchConversations();
+      setConversations(saved);
+      return saved;
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "Failed to load conversations.";
-
-      setNotice(errorMessage);
+      setNotice({
+        tone: "error",
+        text:
+          error instanceof Error
+            ? error.message
+            : "Failed to load conversations.",
+      });
       return [];
     } finally {
       setConversationsLoading(false);
     }
   }
 
-  // Open a saved conversation and retrieve its messages.
-  async function openConversation(conversationId: string) {
-    if (loading) return;
-
-    setOpeningConversationId(conversationId);
-    setNotice("");
-
-    try {
-      const detail = await fetchConversationDetail(conversationId);
-
-      setActiveConversationId(detail.conversation.id);
-      setMessages(detail.messages);
-      setActiveNav("AI Conversations");
-      setMessage("");
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "Failed to open conversation.";
-
-      setNotice(errorMessage);
-    } finally {
-      setOpeningConversationId(null);
-    }
-  }
-
-  // Initialize Studio and restore the latest conversation.
   useEffect(() => {
     async function initializeStudio() {
-      await loadProviders();
+      try {
+        const registered = await fetchProviders();
+        setProviders(registered);
+        setProvider((current) =>
+          registered.length === 0
+            ? ""
+            : registered.includes(current)
+              ? current
+              : registered[0]
+        );
+        setApiStatus("Online");
+      } catch {
+        setApiStatus("Offline");
+        setNotice({
+          tone: "error",
+          text: `Cannot reach QORVEX backend at ${API_URL}. Start FastAPI to continue.`,
+        });
+      } finally {
+        setProvidersLoading(false);
+      }
 
-      const savedConversations = await loadConversations();
-
-      if (savedConversations.length > 0) {
-        setOpeningConversationId(savedConversations[0].id);
+      const saved = await refreshConversations();
+      if (saved.length > 0) {
+        setOpeningConversationId(saved[0].id);
         try {
-          const detail = await fetchConversationDetail(savedConversations[0].id);
+          const detail = await fetchConversationDetail(saved[0].id);
           setActiveConversationId(detail.conversation.id);
           setMessages(detail.messages);
-          setActiveNav("AI Conversations");
-          setMessage("");
+          setActiveNav("chat");
         } catch (error) {
-          const errorMessage =
-            error instanceof Error
-              ? error.message
-              : "Failed to open conversation.";
-          setNotice(errorMessage);
+          setNotice({
+            tone: "error",
+            text:
+              error instanceof Error
+                ? error.message
+                : "Failed to open latest conversation.",
+          });
         } finally {
           setOpeningConversationId(null);
         }
       }
     }
 
-    initializeStudio();
+    void initializeStudio();
   }, []);
 
-  // Start a new conversation.
-  // The backend creates the record when the first message is sent.
-  function handleNewConversation() {
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMobileMenuOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileMenuOpen]);
+
+  async function openConversation(conversationId: string) {
     if (loading) return;
 
+    setOpeningConversationId(conversationId);
+    setNotice(null);
+
+    try {
+      const detail = await fetchConversationDetail(conversationId);
+      setActiveConversationId(detail.conversation.id);
+      setMessages(detail.messages);
+      setActiveNav("chat");
+      setMessage("");
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        text:
+          error instanceof Error ? error.message : "Failed to open conversation.",
+      });
+    } finally {
+      setOpeningConversationId(null);
+    }
+  }
+
+  function handleNewConversation() {
+    if (loading) return;
     setActiveConversationId(null);
     setMessages([]);
     setMessage("");
-    setNotice("");
-    setActiveNav("AI Conversations");
+    setNotice(null);
+    setActiveNav("chat");
   }
 
-  // Send a message and persist it through FastAPI.
-  async function handleSend() {
-    const trimmedMessage = message.trim();
-
-    if (!trimmedMessage || loading) return;
-
-    if (!provider) {
-      setNotice("No registered AI providers are available.");
-      return;
-    }
-
-    const temporaryMessage: ChatMessage = {
-      id: `temporary-${Date.now()}`,
-      role: "user",
-      content: trimmedMessage,
-    };
-
-    setMessages((previous) => [...previous, temporaryMessage]);
-    setMessage("");
-    setNotice("");
-    setLoading(true);
-
-    let conversationId = activeConversationId;
-
+  async function handleRenameConversation(
+    conversationId: string,
+    title: string
+  ): Promise<boolean> {
     try {
-      const response = await fetch(`${API_URL}/api/chat`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: trimmedMessage,
-          provider,
-          conversation_id: conversationId,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "AI request failed.");
-      }
-
-      conversationId = data.conversation_id;
-
-      setActiveConversationId(conversationId);
-
-      // Retrieve the actual saved messages from Supabase.
-      const conversationResponse = await fetch(
-        `${API_URL}/api/conversations/${conversationId}`
+      const updated = await renameConversationApi(conversationId, title);
+      setConversations((prev) =>
+        prev.map((item) => (item.id === conversationId ? updated : item))
       );
-
-      const conversationData = await conversationResponse.json();
-
-      if (!conversationResponse.ok) {
-        throw new Error(
-          conversationData.detail || "Could not retrieve saved messages."
-        );
-      }
-
-      const savedMessages: ChatMessage[] = (
-        conversationData.messages || []
-      ).map((item: any) => ({
-        id: item.id,
-        role: item.role,
-        content: item.content,
-        provider: item.provider || undefined,
-      }));
-
-      setMessages(savedMessages);
-
-      // Refresh the sidebar history.
-      await loadConversations();
+      setNotice({ tone: "success", text: "Conversation renamed." });
+      return true;
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "An unexpected error occurred.";
-
-      setNotice(errorMessage);
-
-      // If the backend created or updated a conversation before an error,
-      // try to restore whatever was successfully saved.
-      if (conversationId) {
-        setActiveConversationId(conversationId);
-
-        try {
-          const savedResponse = await fetch(
-            `${API_URL}/api/conversations/${conversationId}`
-          );
-
-          if (savedResponse.ok) {
-            const savedData = await savedResponse.json();
-
-            setMessages(
-              (savedData.messages || []).map((item: any) => ({
-                id: item.id,
-                role: item.role,
-                content: item.content,
-                provider: item.provider || undefined,
-              }))
-            );
-          }
-        } catch {
-          // Keep the existing messages if retrieval also fails.
-        }
-
-        await loadConversations();
-      }
-    } finally {
-      setLoading(false);
+      setNotice({
+        tone: "error",
+        text:
+          error instanceof Error
+            ? error.message
+            : "Failed to rename conversation.",
+      });
+      return false;
     }
   }
 
-  // Delete a saved conversation.
-  async function handleDeleteConversation(conversationId: string) {
+  async function handleDeleteConversation(conversationId: string): Promise<void> {
     if (loading) return;
-
-    const confirmed = window.confirm(
-      "Delete this conversation and all its messages?"
-    );
-
-    if (!confirmed) return;
-
-    setNotice("");
+    setNotice(null);
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/conversations/${conversationId}`,
-        { method: "DELETE" }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Could not delete conversation.");
-      }
-
-      setConversations((previous) =>
-        previous.filter((item) => item.id !== conversationId)
-      );
+      await deleteConversationApi(conversationId);
+      setConversations((prev) => prev.filter((item) => item.id !== conversationId));
 
       if (activeConversationId === conversationId) {
         setActiveConversationId(null);
@@ -358,502 +197,203 @@ function App() {
         setMessage("");
       }
 
-      setNotice("Conversation deleted successfully.");
+      setNotice({ tone: "info", text: "Conversation deleted." });
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "Failed to delete conversation.";
-
-      setNotice(errorMessage);
+      setNotice({
+        tone: "error",
+        text:
+          error instanceof Error
+            ? error.message
+            : "Failed to delete conversation.",
+      });
     }
   }
 
+  async function handleSend() {
+    const trimmed = message.trim();
+    if (!trimmed || loading) return;
+
+    if (!provider) {
+      setNotice({
+        tone: "error",
+        text: "No registered AI providers are available yet.",
+      });
+      return;
+    }
+
+    const tempMessage: ChatMessage = {
+      id: `temporary-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+    };
+
+    setMessages((prev) => [...prev, tempMessage]);
+    setMessage("");
+    setNotice(null);
+    setLoading(true);
+
+    let conversationId = activeConversationId;
+
+    try {
+      const result = await sendChatMessage({
+        message: trimmed,
+        provider,
+        conversation_id: conversationId,
+      });
+
+      conversationId = result.conversation_id;
+      setActiveConversationId(conversationId);
+
+      const detail = await fetchConversationDetail(conversationId);
+      setMessages(detail.messages);
+      await refreshConversations();
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        text:
+          error instanceof Error ? error.message : "An unexpected error occurred.",
+      });
+
+      if (conversationId) {
+        setActiveConversationId(conversationId);
+        try {
+          const detail = await fetchConversationDetail(conversationId);
+          setMessages(detail.messages);
+        } catch {
+          // Keep current view state if reload fails.
+        }
+        await refreshConversations();
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const activeConversation =
+    conversations.find((item) => item.id === activeConversationId) || null;
+
+  const topbarTitle =
+    activeNav === "chat"
+      ? activeConversation?.title || "New Conversation"
+      : SECTION_LABELS[activeNav];
+
   return (
-    <div className="studio">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon"><Command size={21} /></div>
-          <div>
-            <h1>QORVEX</h1>
-            <span>DEVELOPMENT STUDIO</span>
-          </div>
-        </div>
+    <div className="studio-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
 
+      {mobileMenuOpen && (
         <button
-          className="new-project"
-          onClick={() => setNotice("Project creation is planned.")}
-        >
-          <Plus size={17} /> New Project
-        </button>
+          type="button"
+          className="mobile-backdrop"
+          aria-label="Close navigation overlay"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
 
-        <div className="nav-label">WORKSPACE</div>
+      <Sidebar
+        activeNav={activeNav}
+        onSelectNav={setActiveNav}
+        conversations={conversations}
+        conversationsLoading={conversationsLoading}
+        activeConversationId={activeConversationId}
+        openingConversationId={openingConversationId}
+        busy={loading}
+        apiStatus={apiStatus}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onNewConversation={handleNewConversation}
+        onOpenConversation={(id) => void openConversation(id)}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+      />
 
-        {[
-          { name: "Workspace", icon: LayoutDashboard },
-          { name: "AI Conversations", icon: MessageSquare },
-          { name: "Projects", icon: Folder },
-          { name: "Agents", icon: Bot },
-          { name: "Knowledge", icon: Brain },
-          { name: "Integrations", icon: Workflow },
-        ].map((item) => (
-          <button
-            key={item.name}
-            className={`nav-item ${activeNav === item.name ? "active" : ""}`}
-            onClick={() => setActiveNav(item.name)}
-          >
-            <item.icon size={17} />
-            {item.name}
-          </button>
-        ))}
-
-        {/* Persistent conversation history */}
-        <div className="conversation-history">
-          <div className="conversation-history-heading">
-            <span className="nav-label">RECENT CONVERSATIONS</span>
-            <span className="conversation-count">{conversations.length}</span>
-          </div>
-
-          {conversationsLoading ? (
-            <div className="conversation-empty">Loading history...</div>
-          ) : conversations.length === 0 ? (
-            <div className="conversation-empty">
-              No saved conversations yet.
-            </div>
-          ) : (
-            conversations.map((item) => (
-              <div
-                key={item.id}
-                className={`conversation-item ${
-                  activeConversationId === item.id ? "active" : ""
-                }`}
-              >
-                <button
-                  className="conversation-open"
-                  onClick={() => openConversation(item.id)}
-                  disabled={loading || openingConversationId !== null}
-                  title={item.title}
-                >
-                  <MessageSquare size={14} />
-                  <span>
-                    {openingConversationId === item.id
-                      ? "Opening..."
-                      : item.title}
-                  </span>
-                </button>
-
-                <button
-                  className="conversation-delete"
-                  title="Delete conversation"
-                  aria-label={`Delete ${item.title}`}
-                  onClick={() => handleDeleteConversation(item.id)}
-                  disabled={loading}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="nav-label project-label">YOUR PROJECTS</div>
-
-        <button
-          className="project-link"
-          onClick={() => setProject("QORVEX Studio")}
-        >
-          <span className="project-dot green" />
-          QORVEX Studio
-        </button>
-
-        <button
-          className="project-link"
-          onClick={() => setProject("DocuSecure")}
-        >
-          <span className="project-dot purple" />
-          DocuSecure
-        </button>
-
-        <button
-          className="project-link"
-          onClick={() => setProject("Qorvex Platform")}
-        >
-          <span className="project-dot blue" />
-          Qorvex Platform
-        </button>
-
-        <div className="sidebar-bottom">
-          <div className="connection">
-            <span className="online-dot" />
-            Local environment
-            <span className="connection-status">{apiStatus}</span>
-          </div>
-
-          <button
-            className="nav-item"
-            onClick={() => setActiveNav("Settings")}
-          >
-            <Settings size={17} /> Settings
-          </button>
-
-          <div className="user-profile">
-            <div className="avatar">D</div>
-            <div>
-              <strong>Workspace Owner</strong>
-              <span>Personal workspace</span>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <main className="main">
+      <div className="main-shell">
         <header className="topbar">
-          <div className="breadcrumb">
-            <span>Workspace</span>
-            <ChevronRight size={14} />
-            <strong>{activeNav}</strong>
-          </div>
-
-          <div className="top-actions">
-            <div className="environment">
-              <span
-                className={`online-dot ${
-                  apiStatus !== "Online" ? "offline-dot" : ""
-                }`}
-              />
-              {apiStatus === "Online" ? "Connected" : apiStatus}
-            </div>
-
+          <div className="topbar-left">
             <button
-              className="icon-button"
-              title="Search"
-              onClick={() => setNotice("Search is planned.")}
+              type="button"
+              className="icon-button mobile-menu-btn"
+              aria-label="Open navigation"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen(true)}
             >
-              <Search size={18} />
+              <Menu size={17} aria-hidden="true" />
             </button>
 
-            <button
-              className="icon-button"
-              title="Settings"
-              onClick={() => setActiveNav("Settings")}
+            <div className="topbar-breadcrumb">
+              <span className="topbar-section">{SECTION_LABELS[activeNav]}</span>
+              <span className="topbar-sep" aria-hidden="true">
+                /
+              </span>
+              <h1 className="topbar-title">{topbarTitle}</h1>
+            </div>
+          </div>
+
+          <div className="topbar-right">
+            <span
+              className={`connection-pill ${apiStatus.toLowerCase()}`}
+              title={`Backend API is ${apiStatus}`}
             >
-              <Settings size={18} />
+              <span className="status-dot" aria-hidden="true" />
+              <span>{apiStatus === "Online" ? "Connected" : apiStatus}</span>
+            </span>
+
+            <button
+              type="button"
+              className="icon-button inspector-toggle"
+              aria-label={inspectorOpen ? "Hide inspector" : "Show inspector"}
+              aria-expanded={inspectorOpen}
+              onClick={() => setInspectorOpen((prev) => !prev)}
+            >
+              {inspectorOpen ? (
+                <PanelRightClose size={17} aria-hidden="true" />
+              ) : (
+                <PanelRightOpen size={17} aria-hidden="true" />
+              )}
             </button>
           </div>
         </header>
 
-        <div className="content">
-          <section className="welcome">
-            <div className="eyebrow">
-              <Sparkles size={14} /> YOUR AI DEVELOPMENT ENVIRONMENT
-            </div>
-            <h2>Build something <span>extraordinary.</span></h2>
-            <p>
-              Coordinate AI agents, develop projects, and manage your entire
-              workflow in one workspace.
-            </p>
-          </section>
-
-          <section className="overview-grid">
-            <div className="overview-card">
-              <div className="card-icon purple-icon"><Folder size={19} /></div>
-              <div>
-                <span>Active Project</span>
-                <strong>{project}</strong>
-              </div>
-              <ChevronDown size={16} className="muted-icon" />
-            </div>
-
-            <div className="overview-card">
-              <div className="card-icon green-icon"><Bot size={19} /></div>
-              <div>
-                <span>AI Providers</span>
-                <strong>{providers.length} Registered</strong>
-              </div>
-              <span className="status-pill">{apiStatus}</span>
-            </div>
-
-            <div className="overview-card">
-              <div className="card-icon blue-icon"><Activity size={19} /></div>
-              <div>
-                <span>Execution</span>
-                <strong>Local Runtime</strong>
-              </div>
-              <span className="status-pill">Ready</span>
-            </div>
-          </section>
-
-          <section className="workspace-grid">
-            <div className="chat-panel panel">
-              <div className="panel-header">
-                <div>
-                  <div className="panel-title">
-                    <MessageSquare size={17} /> AI Workspace
-                  </div>
-                  <span className="panel-subtitle">
-                    {activeConversationId
-                      ? "Continuing a saved conversation"
-                      : "Start a new development conversation"}
-                  </span>
-                </div>
-
-                <button
-                  className="icon-button"
-                  title="New conversation"
-                  onClick={handleNewConversation}
-                  disabled={loading}
-                >
-                  <Plus size={18} />
-                </button>
-              </div>
-
-              <div className="chat-body">
-                {messages.length === 0 && (
-                  <>
-                    <div className="assistant-welcome">
-                      <div className="assistant-symbol">
-                        <Sparkles size={23} />
-                      </div>
-                      <h3>What are we building today?</h3>
-                      <p>
-                        Describe a task, explore an idea, or ask an AI agent
-                        to help with your project.
-                      </p>
-                    </div>
-
-                    <div className="suggestions">
-                      {[
-                        "Plan a new software project",
-                        "Analyze my project architecture",
-                        "Help me debug an issue",
-                        "Review my code for security",
-                      ].map((suggestion) => (
-                        <button
-                          key={suggestion}
-                          onClick={() => setMessage(suggestion)}
-                        >
-                          <span>{suggestion}</span>
-                          <ChevronRight size={15} />
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-
-                {messages.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`message-row ${item.role}`}
-                  >
-                    <div className="message-avatar">
-                      {item.role === "assistant"
-                        ? <Sparkles size={16} />
-                        : "D"}
-                    </div>
-
-                    <div className="message-content">
-                      <div className="message-meta">
-                        <strong>
-                          {item.role === "user"
-                            ? "You"
-                            : formatProvider(item.provider || provider)}
-                        </strong>
-                        {item.role === "assistant" && (
-                          <span>AI Provider</span>
-                        )}
-                      </div>
-                      <div className="message-text">{item.content}</div>
-                    </div>
-                  </div>
-                ))}
-
-                {loading && (
-                  <div className="message-row assistant">
-                    <div className="message-avatar">
-                      <Sparkles size={16} />
-                    </div>
-                    <div className="message-content">
-                      <div className="message-meta">
-                        <strong>{formatProvider(provider)}</strong>
-                      </div>
-                      <div className="loading-indicator">Thinking...</div>
-                    </div>
-                  </div>
-                )}
-
-                {notice && <div className="notice">{notice}</div>}
-              </div>
-
-              <div className="composer">
-                <textarea
-                  placeholder="Describe what you want to build..."
-                  value={message}
-                  disabled={loading}
-                  onChange={(e) => setMessage(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSend();
-                    }
-                  }}
-                />
-
-                <div className="composer-footer">
-                  <div className="composer-tools">
-                    <button
-                      title="Attach file"
-                      onClick={() =>
-                        setNotice(
-                          "File attachments are planned for a later checkpoint."
-                        )
-                      }
-                    >
-                      <Paperclip size={17} />
-                    </button>
-
-                    <div className="provider-select">
-                      <Zap size={14} />
-                      <select
-                        value={provider}
-                        disabled={
-                          loading ||
-                          providersLoading ||
-                          providers.length === 0
-                        }
-                        onChange={(e) => setProvider(e.target.value)}
-                      >
-                        {providersLoading && (
-                          <option>Loading providers...</option>
-                        )}
-                        {!providersLoading && providers.length === 0 && (
-                          <option value="">No providers available</option>
-                        )}
-                        {providers.map((item) => (
-                          <option key={item} value={item}>
-                            {formatProvider(item)}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown size={13} />
-                    </div>
-                  </div>
-
-                  <button
-                    className="send-button"
-                    onClick={handleSend}
-                    disabled={!message.trim() || loading || !provider}
-                  >
-                    <Send size={16} />
-                    {loading ? "Sending..." : "Send"}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="right-column">
-              <div className="panel agents-panel">
-                <div className="panel-header">
-                  <div>
-                    <div className="panel-title">
-                      <Bot size={17} /> AI Agents
-                    </div>
-                    <span className="panel-subtitle">
-                      Specialized AI roles
-                    </span>
-                  </div>
-                  <button
-                    className="text-button"
-                    onClick={() => setActiveNav("Agents")}
-                  >
-                    View all
-                  </button>
-                </div>
-
-                <div className="agent-list">
-                  {agents.map((item) => (
-                    <button
-                      className={`agent-item ${
-                        agent === item.name ? "selected" : ""
-                      }`}
-                      key={item.name}
-                      onClick={() => setAgent(item.name)}
-                    >
-                      <div className="agent-icon">
-                        <item.icon size={17} />
-                      </div>
-                      <div className="agent-info">
-                        <strong>{item.name}</strong>
-                        <span>{item.role}</span>
-                      </div>
-                      <span
-                        className={`agent-status ${
-                          item.status === "Ready" ? "ready" : ""
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="selected-agent">
-                  Selected agent: <strong>{agent}</strong>
-                </div>
-              </div>
-
-              <div className="panel activity-panel">
-                <div className="panel-header">
-                  <div>
-                    <div className="panel-title">
-                      <Activity size={17} /> Environment
-                    </div>
-                    <span className="panel-subtitle">
-                      Runtime information
-                    </span>
-                  </div>
-                </div>
-
-                <div className="runtime-row">
-                  <Terminal size={16} />
-                  <span>Local terminal</span>
-                  <span className="runtime-value">Available</span>
-                </div>
-                <div className="runtime-row">
-                  <GitBranch size={16} />
-                  <span>Git integration</span>
-                  <span className="runtime-value">Planned</span>
-                </div>
-                <div className="runtime-row">
-                  <Brain size={16} />
-                  <span>Shared memory</span>
-                  <span className="runtime-value">Planned</span>
-                </div>
-                <div className="runtime-row">
-                  <Workflow size={16} />
-                  <span>Cloud execution</span>
-                  <span className="runtime-value">Planned</span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <footer className="footer">
-            <span>
-              QORVEX Studio
-              <span className="footer-separator">/</span>
-              Development Preview
-            </span>
-            <span>
-              <span
-                className={`online-dot ${
-                  apiStatus !== "Online" ? "offline-dot" : ""
-                }`}
+        <div className="workspace-body">
+          <main id="main-content" className="main-content">
+            {activeNav === "chat" ? (
+              <ChatWorkspace
+                messages={messages}
+                loading={loading}
+                message={message}
+                onChangeMessage={setMessage}
+                onSend={() => void handleSend()}
+                provider={provider}
+                providers={providers}
+                providersLoading={providersLoading}
+                onChangeProvider={setProvider}
+                notice={notice}
+                onDismissNotice={() => setNotice(null)}
               />
-              {apiStatus === "Online"
-                ? "Backend connected"
-                : "Backend unavailable"}
-            </span>
-          </footer>
+            ) : (
+              <SecondaryViews
+                section={activeNav}
+                providers={providers}
+                apiStatus={apiStatus}
+                conversationCount={conversations.length}
+                onReturnToChat={() => setActiveNav("chat")}
+              />
+            )}
+          </main>
+
+          {inspectorOpen && (
+            <InspectorPanel
+              activeConversation={activeConversation}
+              messageCount={messages.length}
+              provider={provider}
+              providers={providers}
+              apiStatus={apiStatus}
+            />
+          )}
         </div>
-      </main>
+      </div>
     </div>
   );
 }
