@@ -1,8 +1,8 @@
-from typing import NotRequired
 from .registry import ProviderRegistry
-from .deepseek_harness import DeepSeekHarnessProvider
 from .types import Message, ProviderResponse
 from .base import AIProvider
+
+SUPPORTED_PROVIDERS: tuple[str, ...] = ("openai", "anthropic", "gemini")
 
 
 class ProviderManager:
@@ -10,11 +10,6 @@ class ProviderManager:
 
     def __init__(self):
         self.registry = ProviderRegistry()
-
-        self.registry.register(
-            "deepseek",
-            DeepSeekHarnessProvider
-        )
 
     def get_provider(self, name: str):
         return self.registry.get(name)
@@ -47,7 +42,7 @@ class ProviderManager:
             if instance is not None:
                 instance.close()
 
-    def _get_instance(self, name: str) -> NotRequired[AIProvider]:
+    def _get_instance(self, name: str) -> AIProvider | None:
         """Return the initialized instance for `name`, or None if never created."""
         if name not in self.registry._instances:
             return None

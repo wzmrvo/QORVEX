@@ -1,15 +1,17 @@
 ﻿# QORVEX
 
-Personal multi-AI orchestration ecosystem.
+Unified multi-AI chatbot, centralized Obsidian knowledge ecosystem, and autonomous development environment.
 
-## Current implementation
+## Current Baseline (Checkpoint 1)
 
-- Python orchestration entry point
-- DeepSeek Harness provider adapter
-- Shared Obsidian knowledge workspace
+- FastAPI backend (`backend/main.py`) with CORS allow-lists and sanitized error handling
+- React + TypeScript frontend (`studio-ui`)
+- Supabase PostgreSQL persistence (`conversations`, `messages`)
+- Shared Obsidian knowledge workspace (`00 - Core` through `07 - Resources`)
+- Target official AI providers: **OpenAI**, **Anthropic Claude**, and **Google Gemini** (legacy DeepSeek / FreeLLMAPI retired from active runtime)
 
-## Run
+## Run Offline Tests
 
 ```powershell
-.\.venv\Scripts\python.exe .\qorvex_core\app\main.py "Hello QORVEX"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```

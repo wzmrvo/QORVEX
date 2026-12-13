@@ -6,18 +6,28 @@ def main():
     manager = ProviderManager()
 
     if len(sys.argv) < 2:
-        print("Usage: python -m qorvex_core.app.main <prompt> [--provider deepseek]")
+        print("Usage: python -m qorvex_core.app.main <prompt> --provider <openai|anthropic|gemini>")
         return
 
     # Parse arguments
     args = sys.argv[1:]
-    provider_name = "deepseek"  # default
-    
+    provider_name: str | None = None
+
     if "--provider" in args:
         idx = args.index("--provider")
         if idx + 1 < len(args):
             provider_name = args[idx + 1]
             args = args[:idx] + args[idx + 2:]
+
+    if provider_name is None:
+        registered = manager.list_providers()
+        if not registered:
+            print(
+                "No AI providers are currently registered. "
+                "Supported target providers: openai, anthropic, gemini."
+            )
+            return
+        provider_name = registered[0]
     
     prompt = " ".join(args)
 

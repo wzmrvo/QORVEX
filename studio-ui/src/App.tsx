@@ -64,7 +64,7 @@ async function fetchConversationDetail(
 }
 
 function App() {
-  const [provider, setProvider] = useState("deepseek");
+  const [provider, setProvider] = useState("");
   const [providers, setProviders] = useState<string[]>([]);
   const [providersLoading, setProvidersLoading] = useState(true);
   const [apiStatus, setApiStatus] = useState("Checking");
@@ -106,6 +106,8 @@ function App() {
             ? current
             : registeredProviders[0]
         );
+      } else {
+        setProvider("");
       }
 
       setApiStatus("Online");

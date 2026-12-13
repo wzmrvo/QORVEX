@@ -64,7 +64,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
-    provider: str = "deepseek"
+    provider: str = Field(min_length=1)
     conversation_id: str | None = None
 
 
@@ -266,6 +266,18 @@ async def chat(request: ChatRequest):
         raise HTTPException(
             status_code=400,
             detail="Message cannot be empty."
+        )
+
+    if not provider_name:
+        raise HTTPException(
+            status_code=400,
+            detail="Provider cannot be empty."
+        )
+
+    if provider_name not in provider_manager.list_providers():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Provider '{provider_name}' is not registered."
         )
 
     try:

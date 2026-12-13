@@ -1,13 +1,12 @@
 import logging
 import unittest
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 import backend.main as backend_main
 from qorvex_core.app.providers.base import AIProvider
-from qorvex_core.app.providers.deepseek_harness import DeepSeekHarnessProvider
+from qorvex_core.app.providers.manager import SUPPORTED_PROVIDERS, ProviderManager
 from qorvex_core.app.providers.registry import ProviderRegistry
 from qorvex_core.app.providers.types import Message, ProviderCapabilities, ProviderOptions, ProviderResponse
 
@@ -106,7 +105,7 @@ class BackendBaselineTests(unittest.TestCase):
     def setUp(self):
         self.repo = InMemoryConversationRepo()
         self.provider_manager = MagicMock()
-        self.provider_manager.list_providers.return_value = ["gemini", "openai", "claude"]
+        self.provider_manager.list_providers.return_value = ["gemini", "openai", "anthropic"]
 
         self.repo_patch = patch.object(backend_main, "conversation_repository", self.repo)
         self.pm_patch = patch.object(backend_main, "provider_manager", self.provider_manager)
@@ -128,22 +127,19 @@ class BackendBaselineTests(unittest.TestCase):
     def test_list_providers_endpoint(self):
         resp = self.client.get("/api/providers")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), {"providers": ["gemini", "openai", "claude"]})
+        self.assertEqual(resp.json(), {"providers": ["gemini", "openai", "anthropic"]})
 
     def test_conversation_crud_lifecycle(self):
-        # Create
         created = self.client.post("/api/conversations", json={"title": "  Alpha  "})
         self.assertEqual(created.status_code, 200)
         conv = created.json()
         self.assertEqual(conv["title"], "Alpha")
         conv_id = conv["id"]
 
-        # List
         listed = self.client.get("/api/conversations")
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.json()["conversations"]), 1)
 
-        # Get 200 & 404
         got = self.client.get(f"/api/conversations/{conv_id}")
         self.assertEqual(got.status_code, 200)
         self.assertEqual(got.json()["conversation"]["id"], conv_id)
@@ -152,7 +148,6 @@ class BackendBaselineTests(unittest.TestCase):
         missing = self.client.get("/api/conversations/does-not-exist")
         self.assertEqual(missing.status_code, 404)
 
-        # Rename 200, 400 whitespace, 404
         renamed = self.client.patch(f"/api/conversations/{conv_id}", json={"title": "Beta"})
         self.assertEqual(renamed.status_code, 200)
         self.assertEqual(renamed.json()["title"], "Beta")
@@ -163,7 +158,6 @@ class BackendBaselineTests(unittest.TestCase):
         missing_rename = self.client.patch("/api/conversations/missing", json={"title": "Gamma"})
         self.assertEqual(missing_rename.status_code, 404)
 
-        # Delete 200 & 404
         deleted = self.client.delete(f"/api/conversations/{conv_id}")
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(deleted.json()["conversation_id"], conv_id)
@@ -175,10 +169,19 @@ class BackendBaselineTests(unittest.TestCase):
         resp = self.client.post("/api/chat", json={"message": "   \n\t ", "provider": "gemini"})
         self.assertEqual(resp.status_code, 400)
 
+    def test_chat_requires_provider_and_rejects_retired_provider_without_writes(self):
+        missing_provider = self.client.post("/api/chat", json={"message": "Hello"})
+        self.assertEqual(missing_provider.status_code, 422)
+
+        retired = self.client.post("/api/chat", json={"message": "Hello", "provider": "deepseek"})
+        self.assertEqual(retired.status_code, 404)
+        self.assertEqual(self.repo.conversations, {})
+        self.assertEqual(self.repo.messages, {})
+
     def test_chat_creates_conversation_and_preserves_continuity_across_providers(self):
         self.provider_manager.generate.side_effect = [
             {"content": "Gemini reply", "finish_reason": "completed"},
-            {"content": "Claude follow-up", "finish_reason": "completed"},
+            {"content": "Anthropic follow-up", "finish_reason": "completed"},
         ]
 
         first = self.client.post(
@@ -191,22 +194,20 @@ class BackendBaselineTests(unittest.TestCase):
         self.assertEqual(first_data["provider"], "gemini")
         self.assertEqual(first_data["response"], "Gemini reply")
 
-        # Switch to Claude on the same conversation_id
         second = self.client.post(
             "/api/chat",
             json={
                 "message": "Now propose refactors",
-                "provider": "claude",
+                "provider": "anthropic",
                 "conversation_id": conv_id,
             },
         )
         self.assertEqual(second.status_code, 200)
         second_data = second.json()
         self.assertEqual(second_data["conversation_id"], conv_id)
-        self.assertEqual(second_data["provider"], "claude")
-        self.assertEqual(second_data["response"], "Claude follow-up")
+        self.assertEqual(second_data["provider"], "anthropic")
+        self.assertEqual(second_data["response"], "Anthropic follow-up")
 
-        # Verify canonical message history passed to second provider
         self.assertEqual(self.provider_manager.generate.call_count, 2)
         _, second_prompt, second_messages, second_session = self.provider_manager.generate.call_args_list[1].args
         self.assertEqual(second_prompt, "Now propose refactors")
@@ -266,22 +267,18 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertEqual(calls, 1)
 
 
-class DeepSeekHarnessProviderTests(unittest.TestCase):
-    def test_generate_with_none_options_passes_session_id_none(self):
-        provider = DeepSeekHarnessProvider()
-        fake_harness = MagicMock()
-        fake_harness.run.return_value = SimpleNamespace(
-            finish_reason="completed",
-            final_response="  Hello from mock harness  ",
-            final_model="auto",
-        )
+class ProviderManagerRetirementTests(unittest.TestCase):
+    def test_legacy_providers_are_not_registered(self):
+        manager = ProviderManager()
+        registered = manager.list_providers()
+        self.assertEqual(registered, [])
+        self.assertNotIn("deepseek", registered)
+        self.assertNotIn("freellmapi", registered)
 
-        with patch.object(provider, "_get_harness", return_value=fake_harness):
-            result = provider.generate([{"role": "user", "content": "Hi"}], options=None)
+        with self.assertRaises(ValueError):
+            manager.get_provider("deepseek")
 
-        fake_harness.run.assert_called_once_with("Hi", session_id=None)
-        self.assertEqual(result["content"], "Hello from mock harness")
-        self.assertEqual(result["finish_reason"], "completed")
+        self.assertEqual(SUPPORTED_PROVIDERS, ("openai", "anthropic", "gemini"))
 
 
 if __name__ == "__main__":
