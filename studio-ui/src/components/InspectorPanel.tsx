@@ -1,19 +1,23 @@
-import type { ApiStatus, Conversation } from "../types";
+import type { ApiStatus, Conversation, FailoverSettings, PrivacySettings } from "../types";
 
 type InspectorPanelProps = {
   activeConversation: Conversation | null;
   messageCount: number;
   provider: string;
-  providers: string[];
+  modelId: string;
   apiStatus: ApiStatus;
+  failover: FailoverSettings;
+  privacy: PrivacySettings;
 };
 
 export function InspectorPanel({
   activeConversation,
   messageCount,
   provider,
-  providers,
+  modelId,
   apiStatus,
+  failover,
+  privacy,
 }: InspectorPanelProps) {
   return (
     <aside className="inspector" aria-label="Session telemetry">
@@ -37,36 +41,32 @@ export function InspectorPanel({
             <dd className="mono tabular">{messageCount}</dd>
           </div>
           <div className="inspector-row">
-            <dt>Selected Provider</dt>
+            <dt>Provider</dt>
             <dd className="mono">{provider || "None"}</dd>
+          </div>
+          <div className="inspector-row">
+            <dt>Model</dt>
+            <dd className="mono">{modelId || "—"}</dd>
           </div>
         </dl>
       </div>
 
       <div className="inspector-group">
-        <h2 className="inspector-heading">Runtime</h2>
+        <h2 className="inspector-heading">Protection & Routing</h2>
         <dl className="inspector-list">
           <div className="inspector-row">
             <dt>Backend API</dt>
             <dd className="mono">{apiStatus}</dd>
           </div>
           <div className="inspector-row">
-            <dt>Persistence</dt>
-            <dd>Supabase</dd>
+            <dt>Failover</dt>
+            <dd className="mono">{failover.enabled ? "Enabled" : "Off"}</dd>
           </div>
           <div className="inspector-row">
-            <dt>Registered Providers</dt>
-            <dd className="mono tabular">{providers.length}</dd>
+            <dt>Paid Spend</dt>
+            <dd className="mono">{privacy.allow_paid_requests ? "Authorized" : "Blocked (₱0)"}</dd>
           </div>
         </dl>
-      </div>
-
-      <div className="inspector-group">
-        <h2 className="inspector-heading">Architecture</h2>
-        <p className="inspector-note">
-          Target providers: OpenAI, Anthropic Claude, and Google Gemini. Canonical
-          history stays in QORVEX across model switches.
-        </p>
       </div>
     </aside>
   );
